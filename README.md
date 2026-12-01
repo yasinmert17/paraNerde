@@ -2,7 +2,7 @@
 
 **Paran nereye gidiyor?** Harcamalarını birkaç saniyede yaz; günlük, haftalık ve aylık raporlarla paranın nereye aktığını sakin sakin gör.
 
-> Taslak sürüm (v0.1). Temel akış çalışıyor, geliştirmeler yolda.
+> Sürüm 0.3. Temel akış çalışıyor, geliştirmeler yolda.
 
 <p>
   <img src="docs/bugun.png" width="260" alt="Bugün ekranı">
@@ -14,9 +14,13 @@
 
 - **Hızlı kayıt:** Tutar, kategori, not, tarih. `1.250,50` gibi Türkçe yazımı anlar.
 - **Bugün ekranı:** Bugün ne harcadın, ay ne durumda, ay sonuna kadar günde ne kadar harcayabilirsin.
+- **Gelir:** Maaş ve diğer gelirler; ana ekranda “bu ay elinde kalan” (gelir − harcama − birikim).
+- **Birikim:** Altın (gram, çeyrek, yarım, tam, cumhuriyet), gümüş, döviz, nakit, fon. Kaç tane, kaçtan aldığın ve ortalama alış fiyatı. Bozdurduğunda ya da harcadığında “Birikimden kullan” ile düşülür.
+- **Sabit giderler:** Kira, fatura, abonelik… Bir kere girilir, her ay ödeme gününde deftere kendiliğinden yazılır; yaklaşanlar ana ekranda görünür, bütçe hesabına katılır.
 - **Raporlar:** Günlük / haftalık / aylık. Kategori dağılımı, günlere göre grafik, önceki dönemle kıyas (süren dönemde geçen dönemin *aynı günleriyle*), kısa özetler.
 - **Defter:** Tüm kayıtlar gün gün; arama ve kategori filtresi.
-- **Gün kapatma ritüeli:** Her akşam “Bugünü kapat” ile günü gözden geçir, nasıl geçtiğini işaretle, seriyi büyüt. Haftalık şerit ve seri sayacı her gün geri gelmen için.
+- **Gün kapatma ritüeli:** Her akşam “Bugünü kapat” ile günü gözden geçir, nasıl geçtiğini coinlerle işaretle, seriyi büyüt. Dünü unuttuysan ertesi gün öğlene kadar kapatıp serini kurtarabilirsin.
+- **Akşam hatırlatması (telefon uygulaması):** Seçtiğin saatte bildirim; o günü kapattıysan rahatsız etmez.
 - **Günün sözü:** Her gün bir atasözü.
 - **Açık & koyu tema:** Fildişi–zümrüt–pirinç ve gece yeşili.
 - **Uygulama gibi:** Android için APK, iPhone için Xcode projesi hazır (Capacitor). Web sürümü de “Ana ekrana ekle” ile kurulur, internet olmadan açılır (PWA).
@@ -72,11 +76,9 @@ scripts/               Derleme ve yazı tipi betikleri
 
 ## Yol haritası
 
-- [ ] Akşam hatırlatma bildirimi
-- [ ] Gelir kaydı ve “ay sonunda ne kaldı?”
 - [ ] Kategori bazlı bütçeler
-- [ ] Düzenli ödemeler (kira, abonelik) otomatik eklensin
-- [ ] Unutulan günü ertesi sabah kapatabilme
+- [ ] Seriye bağlı coin ödülleri
+- [ ] Birikimlerin güncel değeri (canlı altın/döviz kuru)
 - [ ] Hesap ve cihazlar arası eşitleme
 - [ ] Aylık özet kartı (paylaşılabilir)
 - [ ] App Store ve Google Play'e yayın

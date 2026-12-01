@@ -7,6 +7,7 @@
   /* ================= Sabitler ================= */
 
   const STORE_KEY = 'paranerde.v1';
+  const GRACE_HOUR = 12; // Dün kapatılmadıysa bu saate kadar kapatılabilir.
 
   const CATEGORIES = [
     { id: 'yeme',     name: 'Yeme-İçme',   light: '#2A4D40', dark: '#6FA58E' },
@@ -23,6 +24,25 @@
   ];
   const CAT = Object.fromEntries(CATEGORIES.map(c => [c.id, c]));
 
+  const INCOME_KINDS = [
+    { id: 'maas',  name: 'Maaş' },
+    { id: 'ek',    name: 'Ek gelir' },
+    { id: 'kira',  name: 'Kira geliri' },
+    { id: 'diger', name: 'Diğer' },
+  ];
+  const INC = Object.fromEntries(INCOME_KINDS.map(k => [k.id, k]));
+
+  const SAVING_KINDS = [
+    { id: 'altin', name: 'Altın',         units: ['gram', 'çeyrek', 'yarım', 'tam', 'cumhuriyet'], light: '#A7844C', dark: '#D4B27A' },
+    { id: 'gumus', name: 'Gümüş',         units: ['gram'],                     light: '#7D8790', dark: '#B5BEC6' },
+    { id: 'doviz', name: 'Döviz',         units: ['dolar', 'euro', 'sterlin'], light: '#3E5266', dark: '#8AA3BD' },
+    { id: 'nakit', name: 'Nakit / Hesap', units: ['₺'],                        light: '#2A4D40', dark: '#6FA58E' },
+    { id: 'fon',   name: 'Fon & Hisse',   units: ['adet'],                     light: '#5A4560', dark: '#A891B0' },
+    { id: 'diger', name: 'Diğer',         units: ['adet'],                     light: '#857B6E', dark: '#B3AA9C' },
+  ];
+  const SAV = Object.fromEntries(SAVING_KINDS.map(k => [k.id, k]));
+  const UNIT_SHORT = { gram: 'gr', dolar: '$', euro: '€', sterlin: '£' };
+
   const SOZLER = [
     'Damlaya damlaya göl olur.',
     'Ayağını yorganına göre uzat.',
@@ -36,6 +56,13 @@
     'Bugünün işini yarına bırakma.',
   ];
 
+  const REMINDER_LINES = [
+    'Gün bitiyor. Defterini kapatmaya ne dersin?',
+    'Bugün paran nereye gitti? Bir dakikada kapat, serin büyüsün.',
+    'Defterin seni bekliyor. Unuttuğun bir harcama var mı?',
+    'Akşam oldu. Günü kapatıp rahatla.',
+  ];
+
   const MOODS = [
     { id: 'olculu',  coins: 1, label: 'Ölçülü' },
     { id: 'dengeli', coins: 2, label: 'Dengeli' },
@@ -44,34 +71,49 @@
 
   const WEEK_LETTERS = ['P', 'S', 'Ç', 'P', 'C', 'C', 'P'];
 
+  /* ================= Telefon (Capacitor) ================= */
+
+  const Cap = window.Capacitor;
+  const isNative = !!(Cap && Cap.isNativePlatform && Cap.isNativePlatform());
+  const Notifs = isNative ? Cap.Plugins && Cap.Plugins.LocalNotifications : null;
+
   /* ================= Durum ================= */
 
   const defaultState = () => ({
     expenses: [],
+    incomes: [],
+    savings: [],
+    recurring: [],
     closed: {},
-    settings: { name: '', budget: 0, theme: 'auto', lastCat: 'yeme' },
+    settings: { name: '', budget: 0, theme: 'auto', lastCat: 'yeme', reminder: { on: false, time: '21:00' } },
   });
 
-  function load() {
-    try {
-      const raw = localStorage.getItem(STORE_KEY);
-      if (!raw) return defaultState();
-      return normalize(JSON.parse(raw));
-    } catch {
-      return defaultState();
-    }
-  }
+  const isDayKey = k => typeof k === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(k);
+  const okEntry = e => e && typeof e.amount === 'number' && Number.isFinite(e.amount) && isDayKey(e.date);
 
   function normalize(s) {
     const d = defaultState();
     if (!s || typeof s !== 'object') return d;
+    const list = (x, ok) => (Array.isArray(x) ? x.filter(ok) : []);
+    const settings = { ...d.settings, ...(s.settings || {}) };
+    settings.reminder = { ...d.settings.reminder, ...((s.settings && s.settings.reminder) || {}) };
     return {
-      expenses: Array.isArray(s.expenses)
-        ? s.expenses.filter(e => e && typeof e.amount === 'number' && /^\d{4}-\d{2}-\d{2}$/.test(e.date))
-        : [],
+      expenses: list(s.expenses, okEntry),
+      incomes: list(s.incomes, okEntry),
+      savings: list(s.savings, e => okEntry(e) && SAV[e.kind] && (e.dir === 'in' || e.dir === 'out') && typeof e.qty === 'number'),
+      recurring: list(s.recurring, r => r && typeof r.amount === 'number' && r.day >= 1 && r.day <= 31 && isDayKey(r.from)),
       closed: s.closed && typeof s.closed === 'object' ? s.closed : {},
-      settings: { ...d.settings, ...(s.settings || {}) },
+      settings,
     };
+  }
+
+  function load() {
+    try {
+      const raw = localStorage.getItem(STORE_KEY);
+      return raw ? normalize(JSON.parse(raw)) : defaultState();
+    } catch {
+      return defaultState();
+    }
   }
 
   let state = load();
@@ -87,7 +129,7 @@
   const ui = {
     tab: 'bugun',
     report: { mode: 'hafta', anchor: new Date() },
-    history: { q: '', cat: null },
+    history: { view: 'harcama', q: '', cat: null },
     sheet: null,
   };
 
@@ -109,38 +151,57 @@
   const startOfWeek = d => addDays(d, -((d.getDay() + 6) % 7));
   const todayKey = () => keyOf(new Date());
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const round2 = n => Math.round(n * 100) / 100;
+  const round3 = n => Math.round(n * 1000) / 1000;
+
+  // Ay anahtarları: "2026-12"
+  const ymOf = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+  const shiftYm = (ym, n) => { const [y, m] = ym.split('-').map(Number); return ymOf(new Date(y, m - 1 + n, 1)); };
 
   const moneyFmt = new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY', minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  const moneyFmt2 = new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY', minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const numFmt = new Intl.NumberFormat('tr-TR', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
-  const decFmt = new Intl.NumberFormat('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const qtyFmt = new Intl.NumberFormat('tr-TR', { minimumFractionDigits: 0, maximumFractionDigits: 3 });
   const fLong = new Intl.DateTimeFormat('tr-TR', { day: 'numeric', month: 'long', weekday: 'long' });
   const fDayMonth = new Intl.DateTimeFormat('tr-TR', { day: 'numeric', month: 'long' });
   const fMonthYear = new Intl.DateTimeFormat('tr-TR', { month: 'long', year: 'numeric' });
   const fTime = new Intl.DateTimeFormat('tr-TR', { hour: '2-digit', minute: '2-digit' });
 
-  const moneyFmt2 = new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY', minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const money = v => (Number.isInteger(v) ? moneyFmt : moneyFmt2).format(v);
   const cap = s => s.charAt(0).toLocaleUpperCase('tr-TR') + s.slice(1);
+  const lower = s => s.toLocaleLowerCase('tr-TR');
+  const inputNum = v => (v || v === 0 ? qtyFmt.format(v) : '');
 
   function bigMoney(v) {
-    const whole = Math.trunc(v);
-    const frac = Math.round((v - whole) * 100);
+    const neg = v < 0;
+    const a = Math.abs(v);
+    const whole = Math.trunc(a);
+    const frac = Math.round((a - whole) * 100);
     const dec = frac ? `<span class="dec">,${pad(frac)}</span>` : '';
-    return `<span class="cur">₺</span>${numFmt.format(whole)}${dec}`;
+    return `${neg ? '−' : ''}<span class="cur">₺</span>${numFmt.format(whole)}${dec}`;
   }
 
   /** "1.250,50", "1250.5", "12.500" gibi girişleri sayıya çevirir. */
   function parseAmount(str) {
-    let s = String(str).trim().replace(/[^\d.,]/g, '');
+    let s = String(str ?? '').trim().replace(/[^\d.,]/g, '');
     if (!s) return NaN;
     if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
     else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
     const n = Number(s);
-    return Number.isFinite(n) ? Math.round(n * 100) / 100 : NaN;
+    return Number.isFinite(n) ? round3(n) : NaN;
   }
 
-  const sum = list => Math.round(list.reduce((t, e) => t + e.amount, 0) * 100) / 100;
+  const sum = list => round2(list.reduce((t, e) => t + e.amount, 0));
   const byNewest = (a, b) => (b.date.localeCompare(a.date)) || ((b.createdAt || 0) - (a.createdAt || 0));
+
+  /** Türkçe gün eki: 1'i, 2'si, 6'sı, 9'u, 20'si … */
+  function dayWithSuffix(n) {
+    const last = n % 10;
+    const suf = last === 0
+      ? ({ 10: 'u', 20: 'si', 30: 'u' }[n] || 'ı')
+      : { 1: 'i', 2: 'si', 3: 'ü', 4: 'ü', 5: 'i', 6: 'sı', 7: 'si', 8: 'i', 9: 'u' }[last];
+    return `${n}'${suf}`;
+  }
 
   function isDark() {
     const t = root.getAttribute('data-theme');
@@ -156,6 +217,7 @@
     setTimeout(() => { if (el.isConnected) { delete el.dataset.armed; el.textContent = original; } }, 4000);
     return false;
   }
+
   /** Yandan bakılan, üst üste dizilmiş altın paralar (1–3 adet). */
   let coinSeq = 0;
   function coinStack(n) {
@@ -186,6 +248,7 @@
 
   const catColor = id => { const c = CAT[id] || CAT.diger; return isDark() ? c.dark : c.light; };
   const catName = id => (CAT[id] || CAT.diger).name;
+  const savColor = id => { const c = SAV[id] || SAV.diger; return isDark() ? c.dark : c.light; };
 
   /* ---------- Dönemler ---------- */
 
@@ -209,8 +272,8 @@
 
   function periodLabel(mode, r) {
     if (mode === 'gun') {
-      const tk = todayKey(), k = keyOf(r.start);
-      if (k === tk) return 'Bugün';
+      const k = keyOf(r.start);
+      if (k === todayKey()) return 'Bugün';
       if (k === keyOf(addDays(new Date(), -1))) return 'Dün';
       return cap(fLong.format(r.start));
     }
@@ -222,18 +285,156 @@
     return cap(fMonthYear.format(r.start));
   }
 
-  function streak() {
-    let d = new Date();
-    if (!state.closed[keyOf(d)]) d = addDays(d, -1);
+  /* ---------- Seri ve unutulan gün ---------- */
+
+  /** Art arda kapatılan gün sayısı. Dün açık kaldıysa öğlene kadar seri "risk altında" sayılır, sıfırlanmaz. */
+  function streakInfo(now = new Date()) {
+    const tk = keyOf(now), yk = keyOf(addDays(now, -1));
+    let d = state.closed[tk] ? dayOnly(now) : addDays(now, -1);
+    let atRisk = false;
+    if (!state.closed[tk] && !state.closed[yk] && now.getHours() < GRACE_HOUR) {
+      d = addDays(now, -2);
+      atRisk = true;
+    }
     let n = 0;
     while (state.closed[keyOf(d)]) { n++; d = addDays(d, -1); }
-    return n;
+    return { n, atRisk: atRisk && n > 0 };
+  }
+
+  function canCloseYesterday(now = new Date()) {
+    const yk = keyOf(addDays(now, -1));
+    if (state.closed[yk] || now.getHours() >= GRACE_HOUR) return false;
+    return !!state.closed[keyOf(addDays(now, -2))] || state.expenses.some(e => e.date === yk);
   }
 
   function sozOfDay() {
     const now = new Date();
     const doy = Math.floor((dayOnly(now) - new Date(now.getFullYear(), 0, 0)) / 864e5);
     return SOZLER[doy % SOZLER.length];
+  }
+
+  /* ---------- Sabit giderler ---------- */
+
+  function dueDate(rule, ym) {
+    const [y, m] = ym.split('-').map(Number);
+    const last = new Date(y, m, 0).getDate();
+    return new Date(y, m - 1, Math.min(rule.day, last));
+  }
+
+  /** Vadesi gelen sabit giderleri deftere yazar. Uygulama her açıldığında çalışır. */
+  function applyRecurring({ silent = false } = {}) {
+    const today = dayOnly(new Date());
+    const nowYm = ymOf(today);
+    const added = [];
+    for (const r of state.recurring) {
+      if (!r.active) continue;
+      let ym = r.last ? shiftYm(r.last, 1) : r.from.slice(0, 7);
+      while (ym <= nowYm) {
+        const due = dueDate(r, ym);
+        if (due > today) break;
+        if (keyOf(due) >= r.from) {
+          state.expenses.push({
+            id: uid(), amount: r.amount, cat: r.cat, note: r.name, date: keyOf(due),
+            createdAt: due.getTime() + 9 * 36e5, recurringId: r.id,
+          });
+          added.push(r);
+        }
+        r.last = ym;
+        ym = shiftYm(ym, 1);
+      }
+    }
+    if (added.length) {
+      save();
+      if (!silent) {
+        toast(added.length === 1
+          ? `${added[0].name} (${money(added[0].amount)}) deftere eklendi.`
+          : `${added.length} sabit gider deftere eklendi.`);
+      }
+    }
+  }
+
+  /** Önümüzdeki `days` gün içinde vadesi gelecek sabit giderler. */
+  function upcomingFixed(days) {
+    const today = dayOnly(new Date());
+    const nowYm = ymOf(today);
+    const out = [];
+    for (const r of state.recurring) {
+      if (!r.active) continue;
+      for (const ym of [nowYm, shiftYm(nowYm, 1)]) {
+        if (r.last && ym <= r.last) continue;
+        const due = dueDate(r, ym);
+        const diff = Math.round((due - today) / 864e5);
+        if (diff > 0 && diff <= days) out.push({ r, due, diff });
+      }
+    }
+    return out.sort((a, b) => a.due - b.due);
+  }
+
+  function pendingFixedThisMonth() {
+    const today = dayOnly(new Date());
+    const nowYm = ymOf(today);
+    return round2(state.recurring
+      .filter(r => r.active && (!r.last || r.last < nowYm) && dueDate(r, nowYm) > today)
+      .reduce((t, r) => t + r.amount, 0));
+  }
+
+  /* ---------- Gelir ve birikim ---------- */
+
+  const unitShort = u => UNIT_SHORT[u] || u;
+  // Küçük birim fiyatlarında kuruşu göster (dolar 46,50), büyüklerde yuvarla (altın 6.150).
+  const unitPrice = v => money(v < 1000 ? round2(v) : Math.round(v));
+
+  function qtyText(q, unit) {
+    if (unit === '₺') return money(round2(q));
+    const n = qtyFmt.format(q);
+    if (unit === 'gram') return `${n} gr`;
+    if (unit === 'dolar') return `$${n}`;
+    if (unit === 'euro') return `€${n}`;
+    if (unit === 'sterlin') return `£${n}`;
+    return `${n} ${unit}`;
+  }
+
+  function holdingName(kind, unit) {
+    if (kind === 'altin') {
+      return { gram: 'Gram altın', 'çeyrek': 'Çeyrek altın', 'yarım': 'Yarım altın', tam: 'Tam altın', cumhuriyet: 'Cumhuriyet altını' }[unit] || 'Altın';
+    }
+    if (kind === 'doviz') return cap(unit);
+    return SAV[kind].name;
+  }
+
+  function holdingShort(h) {
+    if (h.kind === 'altin' && h.unit === 'gram') return `${qtyFmt.format(h.qty)} gr altın`;
+    if (h.kind === 'altin') return `${qtyFmt.format(h.qty)} ${h.unit}`;
+    if (h.kind === 'gumus') return `${qtyFmt.format(h.qty)} gr gümüş`;
+    return qtyText(h.qty, h.unit);
+  }
+
+  /** Birikimleri tür ve birime göre toplar: elde kalan miktar, maliyet, ortalama fiyat. */
+  function holdings(exceptId) {
+    const map = new Map();
+    for (const s of state.savings) {
+      if (s.id === exceptId) continue;
+      const key = `${s.kind}|${s.unit}`;
+      const h = map.get(key) || { key, kind: s.kind, unit: s.unit, qty: 0, cost: 0, items: [] };
+      const sign = s.dir === 'out' ? -1 : 1;
+      h.qty += sign * s.qty;
+      h.cost += sign * s.amount;
+      h.items.push(s);
+      map.set(key, h);
+    }
+    return [...map.values()]
+      .map(h => ({ ...h, qty: round3(h.qty), cost: round2(h.cost), avg: h.qty > 0 ? h.cost / h.qty : 0 }))
+      .sort((a, b) => b.cost - a.cost);
+  }
+
+  const savingsTotal = () => round2(state.savings.reduce((t, s) => t + (s.dir === 'out' ? -s.amount : s.amount), 0));
+
+  function monthSummary(date) {
+    const r = periodRange('ay', date);
+    const income = sum(state.incomes.filter(e => inRange(e, r)));
+    const expense = sum(expensesIn(r));
+    const saved = round2(state.savings.filter(e => inRange(e, r)).reduce((t, s) => t + (s.dir === 'out' ? -s.amount : s.amount), 0));
+    return { income, expense, saved, left: round2(income - expense - saved) };
   }
 
   /* ================= Görünümler ================= */
@@ -250,7 +451,7 @@
       b.classList.toggle('on', b.dataset.tab === ui.tab);
       if (b.dataset.tab === ui.tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     });
-    if (ui.tab === 'defter') renderHistoryList();
+    if (ui.tab === 'defter' && ui.history.view === 'harcama') renderHistoryList();
   }
 
   /* ---------- Bugün ---------- */
@@ -259,21 +460,22 @@
     const now = new Date();
     const tk = keyOf(now);
     const todays = state.expenses.filter(e => e.date === tk).sort(byNewest);
-    const todayTotal = sum(todays);
     const h = now.getHours();
     const greet = h < 5 ? 'İyi geceler' : h < 12 ? 'Günaydın' : h < 18 ? 'İyi günler' : h < 23 ? 'İyi akşamlar' : 'İyi geceler';
     const name = state.settings.name ? `, <em>${esc(state.settings.name)}</em>` : '';
 
     return `
       <p class="greet">${greet}${name}.</p>
-      ${heroCard(now, todayTotal)}
-      ${ritualCard(now, todays)}
+      ${heroCard(now, sum(todays))}
+      ${ritualCard(now)}
+      ${moneyTiles(now)}
+      ${upcomingCard()}
       <div class="section-title">
         <h2>Bugünün defteri</h2>
         <span class="muted">${todays.length ? `${todays.length} kayıt` : ''}</span>
       </div>
       ${todays.length
-        ? `<div class="list card">${todays.map(entryRow).join('')}</div>`
+        ? `<div class="list card">${todays.map(e => entryRow(e)).join('')}</div>`
         : `<div class="card empty"><b>Sayfa henüz boş.</b>İlk harcamayı aşağıdaki düğmeyle yaz. Bugün hiç harcamadıysan, bu da güzel bir haber.</div>`}
       <p class="soz">“${esc(sozOfDay())}”<small>Günün sözü</small></p>
     `;
@@ -286,16 +488,19 @@
     let foot;
 
     if (budget > 0) {
+      const pending = pendingFixedThisMonth();
       const pct = Math.min(100, (monthTotal / budget) * 100);
-      const left = budget - monthTotal;
+      const left = budget - monthTotal - pending;
       const daysLeft = mr.end.getDate() - now.getDate() + 1;
-      const over = left < 0;
+      const over = budget - monthTotal < 0;
+      let line;
+      if (over) line = `Bütçeyi <strong>${money(round2(monthTotal - budget))}</strong> aştın. Ay sonuna ${daysLeft} gün var, biraz yavaşlayalım.`;
+      else if (left <= 0) line = `Yaklaşan sabit giderlerle bütçe doluyor. Bu ay ekstra harcamaya yer kalmadı.`;
+      else line = `Ay sonuna kadar günde <strong>${money(Math.floor(left / daysLeft))}</strong> harcayabilirsin.${pending ? ` <span class="fine">Yaklaşan ${money(pending)} sabit gider hesaba katıldı.</span>` : ''}`;
       foot = `
         <div class="split"><span>Bu ay <strong>${money(monthTotal)}</strong></span><span>${money(budget)} bütçe</span></div>
         <div class="meter ${over ? 'over' : ''}"><span style="width:${pct.toFixed(1)}%"></span></div>
-        <div>${over
-          ? `Bütçeyi <strong>${money(-left)}</strong> aştın. Ay sonuna ${daysLeft} gün var; biraz yavaşlayalım.`
-          : `Ay sonuna kadar günde <strong>${money(Math.floor(left / daysLeft))}</strong> harcayabilirsin.`}</div>`;
+        <div>${line}</div>`;
     } else {
       foot = `<div class="split"><span>Bu ay <strong>${money(monthTotal)}</strong></span>
         <button class="link" data-action="go" data-to="ayarlar">Aylık bütçe belirle</button></div>`;
@@ -309,11 +514,13 @@
       </section>`;
   }
 
-  function ritualCard(now, todays) {
+  function ritualCard(now) {
     const tk = keyOf(now);
+    const yk = keyOf(addDays(now, -1));
     const closed = state.closed[tk];
-    const s = streak();
+    const { n, atRisk } = streakInfo(now);
     const ws = startOfWeek(now);
+    const grace = canCloseYesterday(now);
 
     const week = WEEK_LETTERS.map((l, i) => {
       const d = addDays(ws, i), k = keyOf(d);
@@ -327,7 +534,7 @@
       head = `
         <div class="done-line">
           <span class="seal"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
-          <div><b style="color:var(--ink)">Bugünün defteri kapandı.</b><br>${mood ? `<span class="mood-inline">${coinStack(mood.coins)}Gün ${mood.label.toLocaleLowerCase('tr-TR')} geçti.</span>` : ''} Yarın akşam görüşürüz.</div>
+          <div><b style="color:var(--ink)">Bugünün defteri kapandı.</b><br>${mood ? `<span class="mood-inline">${coinStack(mood.coins)}Gün ${lower(mood.label)} geçti.</span>` : ''} Yarın akşam görüşürüz.</div>
         </div>`;
     } else {
       const evening = now.getHours() >= 19;
@@ -340,25 +547,110 @@
         </div>`;
     }
 
+    const graceBox = grace ? `
+      <div class="grace">
+        ${coinStack(1)}
+        <div><b>Dünü kapatmayı unuttun.</b><span>${atRisk
+          ? `Öğlene kadar kapatırsan ${n} günlük serin devam eder.`
+          : 'Öğlene kadar kapatabilirsin.'}</span></div>
+        <button class="btn gold sm" data-action="close-day" data-day="${yk}">Dünü kapat</button>
+      </div>` : '';
+
     return `
       <section class="card ritual">
         <div class="ritual-head">
           ${head}
-          <div class="streak" title="Art arda kapatılan gün sayısı"><b>${s}</b><small>gün seri</small></div>
+          <div class="streak ${atRisk ? 'risk' : ''}" title="Art arda kapatılan gün sayısı"><b>${n}</b><small>gün seri</small></div>
         </div>
+        ${graceBox}
         <div class="week">${week}</div>
-        ${closed ? '' : `<button class="btn ${now.getHours() >= 19 ? 'gold' : 'primary'} block" data-action="close-day">Bugünü kapat</button>`}
+        ${closed ? '' : `<button class="btn ${now.getHours() >= 19 ? 'gold' : 'primary'} block" data-action="close-day" data-day="${tk}">Bugünü kapat</button>`}
       </section>`;
   }
 
-  function entryRow(e, showDate = false) {
-    const when = showDate ? '' : (e.createdAt ? fTime.format(new Date(e.createdAt)) : '');
-    const sub = [catName(e.cat), when].filter(Boolean).join(' · ');
+  function moneyTiles(now) {
+    const m = monthSummary(now);
+    const total = savingsTotal();
+    const hs = holdings().filter(h => h.qty > 0.0005);
+
+    const kasa = m.income
+      ? `<b class="num ${m.left < 0 ? 'neg' : ''}">${money(Math.round(m.left))}</b>
+         <span>${money(m.income)} gelirden</span>`
+      : `<b class="faint">—</b><span>Gelirini ekle, ne kaldığını görelim</span>`;
+
+    const birikim = total > 0
+      ? `<b class="num">${money(Math.round(total))}</b>
+         <span>${esc(hs.slice(0, 2).map(holdingShort).join(' · '))}</span>`
+      : `<b class="faint">—</b><span>İlk birikimini ekle</span>`;
+
+    return `
+      <div class="tiles">
+        <button class="card tile" data-action="${m.income ? 'open-defter' : 'add'}" data-view="gelir" data-type="gelir">
+          <small>Bu ay elinde kalan</small>${kasa}
+        </button>
+        <button class="card tile" data-action="${total > 0 ? 'open-defter' : 'add'}" data-view="birikim" data-type="birikim">
+          <small>Birikimin</small>${birikim}
+        </button>
+      </div>`;
+  }
+
+  function whenText(diff, due) {
+    if (diff === 1) return `Yarın · ${fDayMonth.format(due)}`;
+    return `${diff} gün sonra · ${fDayMonth.format(due)}`;
+  }
+
+  function upcomingCard() {
+    const list = upcomingFixed(10).slice(0, 3);
+    if (!list.length) return '';
+    return `
+      <div class="section-title"><h2>Yaklaşan ödemeler</h2>
+        <button class="link" data-action="open-defter" data-view="sabit">Tümü</button></div>
+      <div class="list card">${list.map(({ r, due, diff }) => `
+        <button class="entry" data-action="edit-rule" data-id="${esc(r.id)}">
+          <span class="cdot" style="background:${catColor(r.cat)}"></span>
+          <span class="t"><b>${esc(r.name)}</b><span>${whenText(diff, due)}</span></span>
+          <span class="a">${money(r.amount)}</span>
+        </button>`).join('')}
+      </div>`;
+  }
+
+  function entryRow(e) {
+    const when = e.recurringId ? '' : (e.createdAt ? fTime.format(new Date(e.createdAt)) : '');
+    const sub = [esc(catName(e.cat)), when].filter(Boolean).join(' · ');
     return `
       <button class="entry" data-action="edit" data-id="${esc(e.id)}">
         <span class="cdot" style="background:${catColor(e.cat)}"></span>
-        <span class="t"><b>${esc(e.note || catName(e.cat))}</b><span>${esc(sub)}</span></span>
+        <span class="t"><b>${esc(e.note || catName(e.cat))}</b><span>${sub}${e.recurringId ? '<i class="tag">Sabit</i>' : ''}</span></span>
         <span class="a">${money(e.amount)}</span>
+      </button>`;
+  }
+
+  function incomeRow(e) {
+    const kind = (INC[e.kind] || INC.diger).name;
+    return `
+      <button class="entry" data-action="edit-income" data-id="${esc(e.id)}">
+        <span class="cdot" style="background:var(--down)"></span>
+        <span class="t"><b>${esc(e.note || kind)}</b><span>${esc(kind)} · ${fDayMonth.format(fromKey(e.date))}</span></span>
+        <span class="a plus">+${money(e.amount)}</span>
+      </button>`;
+  }
+
+  function savingRow(s) {
+    const out = s.dir === 'out';
+    const name = holdingName(s.kind, s.unit);
+    let sub;
+    if (out) {
+      sub = `Kullanıldı · ${qtyText(s.qty, s.unit)}${s.value ? ` · bozdurma ${money(s.value)}` : ''}`;
+    } else if (s.kind === 'nakit') {
+      sub = 'Nakit / Hesap';
+    } else {
+      sub = `${qtyText(s.qty, s.unit)} · ${unitPrice(s.price)}/${unitShort(s.unit)}`;
+    }
+    return `
+      <button class="entry" data-action="edit-saving" data-id="${esc(s.id)}">
+        <span class="cdot" style="background:${savColor(s.kind)}"></span>
+        <span class="t"><b>${esc(s.note || name)}</b><span>${esc(sub)} · ${fDayMonth.format(fromKey(s.date))}</span></span>
+        <span class="a ${out ? 'minus' : 'gold'}">${out ? '−' : ''}${money(s.amount)}</span>
       </button>`;
   }
 
@@ -420,7 +712,7 @@
         <section class="card cats">
           ${rows.map(x => `
             <div class="cat-row">
-              <div class="head"><span><b>${esc(catName(x.cat))}</b><small>${x.count} işlem</small></span><span class="num">${money(x.total)}</span></div>
+              <div class="head"><span><b>${esc(catName(x.cat))}</b><small>${x.count} işlem</small></span><span class="num">${money(round2(x.total))}</span></div>
               <div class="bar"><span style="width:${Math.max(2, x.pct).toFixed(1)}%;background:${catColor(x.cat)}"></span></div>
             </div>`).join('')}
         </section>
@@ -464,7 +756,7 @@
       const dash = Math.max(0.01, len - gap);
       const seg = `<circle cx="50" cy="50" r="42" fill="none" stroke="${catColor(x.cat)}" stroke-width="9"
         pathLength="100" stroke-dasharray="${dash} ${100 - dash}" stroke-dashoffset="${-offset}"
-        transform="rotate(-90 50 50)"><title>${esc(catName(x.cat))}: ${money(x.total)}</title></circle>`;
+        transform="rotate(-90 50 50)"><title>${esc(catName(x.cat))}: ${money(round2(x.total))}</title></circle>`;
       offset += len;
       return seg;
     }).join('');
@@ -513,8 +805,7 @@
   }
 
   function insights(mode, r, items, total, rows, isCurrent) {
-    const tk = todayKey();
-    const lastKey = isCurrent ? tk : keyOf(r.end);
+    const lastKey = isCurrent ? todayKey() : keyOf(r.end);
     const elapsed = Math.round((fromKey(lastKey) - r.start) / 864e5) + 1;
 
     const perDay = {};
@@ -533,6 +824,16 @@
       ['Harcamasız gün', `${quiet} gün`],
     ];
 
+    if (mode === 'ay') {
+      const fixed = sum(items.filter(e => e.recurringId));
+      if (fixed) lines.push(['Sabit giderler', `${money(Math.round(fixed))} · %${Math.round((fixed / total) * 100)}`]);
+      const m = monthSummary(r.start);
+      if (m.income) {
+        lines.push(['Gelir', money(m.income)], ['Birikime ayrılan', money(m.saved)],
+          ['Elde kalan', `<span class="${m.left < 0 ? 'neg' : ''}">${money(Math.round(m.left))}</span>`]);
+      }
+    }
+
     return `
       <div class="section-title"><h2>Kısaca</h2></div>
       <section class="card insights">
@@ -543,9 +844,20 @@
   /* ---------- Defter ---------- */
 
   function viewHistory() {
+    const v = ui.history.view;
+    const seg = `
+      <div class="seg four" role="tablist">
+        ${[['harcama', 'Harcama'], ['gelir', 'Gelir'], ['birikim', 'Birikim'], ['sabit', 'Sabit']].map(([id, l]) =>
+          `<button class="${id === v ? 'on' : ''}" data-action="hist-view" data-view="${id}" role="tab" aria-selected="${id === v}">${l}</button>`).join('')}
+      </div>`;
+
+    if (v === 'gelir') return seg + incomeView();
+    if (v === 'birikim') return seg + savingsView();
+    if (v === 'sabit') return seg + fixedView();
+
     const { q, cat } = ui.history;
-    return `
-      <input class="search" id="histSearch" type="search" placeholder="Notlarda ara…" value="${esc(q)}" autocomplete="off">
+    return `${seg}
+      <input class="search gap" id="histSearch" type="search" placeholder="Notlarda ara…" value="${esc(q)}" autocomplete="off">
       <div class="chips">
         <button class="chip ${!cat ? 'on' : ''}" data-action="filter" data-cat="">Hepsi</button>
         ${CATEGORIES.map(c => `<button class="chip ${cat === c.id ? 'on' : ''}" data-action="filter" data-cat="${c.id}"><i style="background:${catColor(c.id)}"></i>${esc(c.name)}</button>`).join('')}
@@ -556,10 +868,10 @@
   function renderHistoryList() {
     const box = $('#histList');
     if (!box) return;
-    const q = ui.history.q.trim().toLocaleLowerCase('tr-TR');
+    const q = lower(ui.history.q.trim());
     const cat = ui.history.cat;
     const list = state.expenses
-      .filter(e => (!cat || e.cat === cat) && (!q || (e.note || '').toLocaleLowerCase('tr-TR').includes(q) || catName(e.cat).toLocaleLowerCase('tr-TR').includes(q)))
+      .filter(e => (!cat || e.cat === cat) && (!q || lower(e.note || '').includes(q) || lower(catName(e.cat)).includes(q)))
       .sort(byNewest);
 
     if (!list.length) {
@@ -584,10 +896,96 @@
       </div>`).join('');
   }
 
+  function incomeView() {
+    const m = monthSummary(new Date());
+    const list = state.incomes.slice().sort(byNewest);
+    const groups = [];
+    list.forEach(e => {
+      const k = e.date.slice(0, 7);
+      const g = groups[groups.length - 1];
+      if (g && g.k === k) g.items.push(e); else groups.push({ k, items: [e] });
+    });
+
+    return `
+      <section class="card summary">
+        <p class="eyebrow">Bu ay elinde kalan</p>
+        <div class="sum-big num ${m.left < 0 ? 'neg' : ''}">${bigMoney(Math.round(m.left))}</div>
+        <div class="flow">
+          <span><small>Gelir</small><b class="plus">+${money(m.income)}</b></span>
+          <span><small>Harcama</small><b>−${money(m.expense)}</b></span>
+          <span><small>Birikim</small><b>−${money(m.saved)}</b></span>
+        </div>
+        <button class="btn primary block" data-action="add" data-type="gelir">Gelir ekle</button>
+      </section>
+      ${groups.length ? groups.map(g => `
+        <div class="day-group">
+          <div class="day-head"><b>${cap(fMonthYear.format(fromKey(g.k + '-01')))}</b><span>+${money(sum(g.items))}</span></div>
+          <div class="list card">${g.items.map(incomeRow).join('')}</div>
+        </div>`).join('')
+      : `<div class="card empty" style="margin-top:22px"><b>Henüz gelir yok.</b>Maaşını ya da ek gelirini yaz, ay sonunda elinde ne kaldığını birlikte görelim.</div>`}`;
+  }
+
+  function savingsView() {
+    const total = savingsTotal();
+    const hs = holdings().filter(h => h.qty > 0.0005);
+    const moves = state.savings.slice().sort(byNewest);
+
+    return `
+      <section class="card summary">
+        <p class="eyebrow">Bugüne kadar biriktirdiğin</p>
+        <div class="sum-big num">${bigMoney(Math.round(total))}</div>
+        <p class="fine-line">Alış fiyatlarıyla hesaplanır.</p>
+        <div class="btn-row">
+          <button class="btn primary" data-action="add" data-type="birikim">Birikim ekle</button>
+          <button class="btn ghost" data-action="use-saving" ${hs.length ? '' : 'disabled'}>Kullan</button>
+        </div>
+      </section>
+
+      ${hs.length ? `
+        <div class="section-title"><h2>Varlıkların</h2><span class="muted">Düzenlemek için dokun</span></div>
+        <div class="list card">${hs.map(h => `
+          <button class="entry" data-action="holding" data-key="${esc(h.key)}">
+            <span class="cdot" style="background:${savColor(h.kind)}"></span>
+            <span class="t"><b>${esc(holdingName(h.kind, h.unit))}</b><span>${h.kind === 'nakit'
+              ? 'Nakit / Hesap'
+              : `${esc(qtyText(h.qty, h.unit))} · ort. ${unitPrice(h.avg)}/${esc(unitShort(h.unit))}`}</span></span>
+            <span class="a">${money(Math.round(h.cost))}</span>
+          </button>`).join('')}
+        </div>` : ''}
+
+      ${moves.length ? `
+        <div class="section-title"><h2>Hareketler</h2></div>
+        <div class="list card">${moves.slice(0, 200).map(savingRow).join('')}</div>`
+      : `<div class="card empty" style="margin-top:22px"><b>Kumbaran boş.</b>Altın, döviz ya da kenara koyduğun parayı yaz. Kaçtan aldığını, ne kadar aldığını hep burada görürsün.</div>`}`;
+  }
+
+  function fixedView() {
+    const rules = state.recurring.slice().sort((a, b) => (b.active - a.active) || (a.day - b.day));
+    const active = rules.filter(r => r.active);
+    const monthly = sum(active);
+
+    return `
+      <section class="card summary">
+        <p class="eyebrow">Her ay giden</p>
+        <div class="sum-big num">${bigMoney(monthly)}</div>
+        <p class="fine-line">${active.length ? `${active.length} sabit gider, her ay ödeme gününde deftere kendiliğinden yazılır.` : 'Kira, fatura, abonelik… Bir kere ekle, her ay kendiliğinden deftere yazılsın.'}</p>
+        <button class="btn primary block" data-action="add-rule">Sabit gider ekle</button>
+      </section>
+      ${rules.length ? `
+        <div class="list card" style="margin-top:22px">${rules.map(r => `
+          <button class="entry ${r.active ? '' : 'paused'}" data-action="edit-rule" data-id="${esc(r.id)}">
+            <span class="cdot" style="background:${catColor(r.cat)}"></span>
+            <span class="t"><b>${esc(r.name)}</b><span>Her ayın ${dayWithSuffix(r.day)} · ${esc(catName(r.cat))}${r.active ? '' : '<i class="tag">Duraklatıldı</i>'}</span></span>
+            <span class="a">${money(r.amount)}</span>
+          </button>`).join('')}
+        </div>` : ''}`;
+  }
+
   /* ---------- Ayarlar ---------- */
 
   function viewSettings() {
     const s = state.settings;
+    const rem = s.reminder;
     return `
       <div class="section-title" style="margin-top:4px"><h2>Sen</h2></div>
       <section class="card form">
@@ -597,7 +995,7 @@
         </div>
         <div class="field">
           <label for="setBudget">Aylık bütçe</label>
-          <input class="input" id="setBudget" data-setting="budget" inputmode="decimal" value="${s.budget ? decFmt.format(s.budget).replace(/,00$/, '') : ''}" placeholder="ör. 25.000">
+          <input class="input" id="setBudget" data-setting="budget" inputmode="decimal" value="${s.budget ? inputNum(s.budget) : ''}" placeholder="ör. 25.000">
           <small>Günlük ne kadar harcayabileceğini buna göre hesaplarız.</small>
         </div>
         <div class="field">
@@ -607,6 +1005,19 @@
             <option value="light" ${s.theme === 'light' ? 'selected' : ''}>Fildişi (açık)</option>
             <option value="dark" ${s.theme === 'dark' ? 'selected' : ''}>Gece yeşili (koyu)</option>
           </select>
+        </div>
+      </section>
+
+      <div class="section-title"><h2>Hatırlatma</h2></div>
+      <section class="card form">
+        <div class="field switch-field">
+          <label for="setReminder">Akşam hatırlatması<small>Günü kapatmadıysan seçtiğin saatte haber veririz. Kapattıysan rahatsız etmeyiz.</small></label>
+          <input type="checkbox" class="switch" id="setReminder" ${rem.on ? 'checked' : ''} ${Notifs ? '' : 'disabled'}>
+        </div>
+        <div class="field">
+          <label for="setReminderTime">Saat</label>
+          <input class="input" type="time" id="setReminderTime" value="${esc(rem.time)}" ${Notifs ? '' : 'disabled'}>
+          ${Notifs ? '' : '<small>Bildirimler telefon uygulamasında çalışır.</small>'}
         </div>
       </section>
 
@@ -624,16 +1035,18 @@
 
       <div class="about">
         <div class="brand">para<span>N</span>erde</div>
-        Taslak sürüm 0.1 · Paran nereye gidiyor, sakin sakin bak.
+        Sürüm 0.3 · Paran nereye gidiyor, sakin sakin bak.
       </div>`;
   }
 
   /* ================= Alt sayfalar ================= */
 
   function openSheet(html, ctx) {
+    const sameType = ui.sheet && ui.sheet.type === ctx.type;
     ui.sheet = ctx;
     const sheet = $('#sheet'), bd = $('#backdrop');
     sheet.innerHTML = `<div class="grip"></div>${html}`;
+    if (!sameType) sheet.scrollTop = 0;
     sheet.hidden = false; bd.hidden = false;
     requestAnimationFrame(() => { sheet.classList.add('open'); bd.classList.add('open'); });
   }
@@ -645,74 +1058,388 @@
     setTimeout(() => { if (!ui.sheet) { sheet.hidden = true; bd.hidden = true; sheet.innerHTML = ''; } }, 320);
   }
 
+  /** Form yeniden çizilirken yazılanlar kaybolmasın. */
+  function readDraft() {
+    const v = id => { const el = document.getElementById(id); return el ? el.value : undefined; };
+    return { amount: v('fAmount'), qty: v('fQty'), price: v('fPrice'), value: v('fValue'), note: v('fNote'), date: v('fDate') };
+  }
+
+  const typeSeg = active => `
+    <div class="seg sheet-seg" role="tablist" aria-label="Kayıt türü">
+      ${[['harcama', 'Harcama'], ['gelir', 'Gelir'], ['birikim', 'Birikim']].map(([t, l]) =>
+        `<button class="${t === active ? 'on' : ''}" data-action="add-type" data-type="${t}" role="tab" aria-selected="${t === active}">${l}</button>`).join('')}
+    </div>`;
+
+  const pickChips = (field, items, current, colorOf) => items.map(it => `
+    <button class="chip ${it.id === current ? 'on' : ''}" data-action="pick" data-field="${field}" data-val="${esc(it.id)}" role="radio" aria-checked="${it.id === current}">
+      ${colorOf ? `<i style="background:${colorOf(it.id)}"></i>` : ''}${esc(it.name)}</button>`).join('');
+
+  const amountField = (value, id = 'fAmount') => `
+    <div class="amount-field">
+      <span>₺</span>
+      <input id="${id}" inputmode="decimal" placeholder="0" autocomplete="off" aria-label="Tutar" value="${esc(value ?? '')}">
+    </div>`;
+
+  const dateInput = value => `<input class="input" id="fDate" type="date" value="${esc(value)}" max="${todayKey()}" aria-label="Tarih">`;
+
+  const actions = (exists, saveAction, saveLabel) => `
+    <div class="sheet-actions ${exists ? '' : 'single'}">
+      ${exists ? '<button class="btn danger" data-action="delete">Sil</button>' : ''}
+      <button class="btn primary" data-action="${saveAction}">${saveLabel}</button>
+    </div>`;
+
+  function openAddSheet(type = 'harcama', presetDate) {
+    if (type === 'gelir') return openIncomeSheet(null, presetDate);
+    if (type === 'birikim') return openSavingSheet(null, { date: presetDate });
+    return openExpenseSheet(null, presetDate);
+  }
+
+  function focusAmount() { setTimeout(() => $('#fAmount')?.focus(), 340); }
+
+  /* ---------- Harcama ---------- */
+
   function openExpenseSheet(id, presetDate) {
     const ex = id ? state.expenses.find(e => e.id === id) : null;
     const cat = ex ? ex.cat : (CAT[state.settings.lastCat] ? state.settings.lastCat : 'yeme');
     const date = ex ? ex.date : (presetDate || todayKey());
 
     openSheet(`
-      <h3>${ex ? 'Harcamayı düzenle' : 'Yeni harcama'}</h3>
-      <p class="sub">${ex ? 'Değiştir ya da sil.' : 'Ne kadar, nereye?'}</p>
-      <div class="amount-field">
-        <span>₺</span>
-        <input id="fAmount" inputmode="decimal" placeholder="0" autocomplete="off" aria-label="Tutar"
-          value="${ex ? decFmt.format(ex.amount).replace(/,00$/, '') : ''}">
-      </div>
-      <div class="cat-grid" role="radiogroup" aria-label="Kategori">
-        ${CATEGORIES.map(c => `<button class="chip ${c.id === cat ? 'on' : ''}" data-action="pick-cat" data-cat="${c.id}" role="radio" aria-checked="${c.id === cat}"><i style="background:${catColor(c.id)}"></i>${esc(c.name)}</button>`).join('')}
-      </div>
+      ${ex
+        ? `<h3>Harcamayı düzenle</h3><p class="sub">${ex.recurringId ? 'Sabit giderden kendiliğinden eklendi. ' : ''}Değiştir ya da sil.</p>`
+        : typeSeg('harcama')}
+      ${amountField(ex ? inputNum(ex.amount) : '')}
+      <div class="cat-grid" role="radiogroup" aria-label="Kategori">${pickChips('cat', CATEGORIES, cat, catColor)}</div>
       <div class="row2">
         <input class="input" id="fNote" placeholder="Not (ör. Öğle yemeği)" maxlength="60" value="${esc(ex ? ex.note : '')}">
-        <input class="input" id="fDate" type="date" value="${date}" max="${todayKey()}" aria-label="Tarih">
+        ${dateInput(date)}
       </div>
-      <div class="sheet-actions ${ex ? '' : 'single'}">
-        ${ex ? '<button class="btn danger" data-action="delete">Sil</button>' : ''}
-        <button class="btn primary" data-action="save-expense">${ex ? 'Güncelle' : 'Deftere yaz'}</button>
-      </div>
-    `, { type: 'expense', id: ex ? ex.id : null, cat });
+      ${actions(!!ex, 'save-expense', ex ? 'Güncelle' : 'Deftere yaz')}
+    `, { type: 'expense', id: ex ? ex.id : null, cat, presetDate });
 
-    if (!ex) setTimeout(() => $('#fAmount')?.focus(), 340);
+    if (!ex) focusAmount();
   }
 
   function saveExpense() {
     const ctx = ui.sheet;
-    const amount = parseAmount($('#fAmount').value);
+    const amount = round2(parseAmount($('#fAmount').value));
     const note = $('#fNote').value.trim();
     const date = $('#fDate').value;
 
     if (!(amount > 0)) { toast('Tutarı yazmayı unutma.'); $('#fAmount').focus(); return; }
     if (amount > 10_000_000) { toast('Bu tutar biraz fazla büyük görünüyor.'); return; }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { toast('Geçerli bir tarih seç.'); return; }
+    if (!isDayKey(date)) { toast('Geçerli bir tarih seç.'); return; }
 
     if (ctx.id) {
-      const ex = state.expenses.find(e => e.id === ctx.id);
-      Object.assign(ex, { amount, note, date, cat: ctx.cat });
+      Object.assign(state.expenses.find(e => e.id === ctx.id), { amount, note, date, cat: ctx.cat });
       toast('Güncellendi.');
     } else {
       state.expenses.push({ id: uid(), amount, note, date, cat: ctx.cat, createdAt: Date.now() });
       toast(`${money(amount)} deftere yazıldı.`);
     }
     state.settings.lastCat = ctx.cat;
+    save(); closeSheet(); render();
+  }
+
+  /* ---------- Gelir ---------- */
+
+  function openIncomeSheet(id, presetDate) {
+    const ex = id ? state.incomes.find(e => e.id === id) : null;
+    const kind = ex ? ex.kind : 'maas';
+    openSheet(`
+      ${ex ? '<h3>Geliri düzenle</h3><p class="sub">Değiştir ya da sil.</p>' : typeSeg('gelir')}
+      ${amountField(ex ? inputNum(ex.amount) : '')}
+      <div class="cat-grid" role="radiogroup" aria-label="Gelir türü">${pickChips('kind', INCOME_KINDS, kind)}</div>
+      <div class="row2">
+        <input class="input" id="fNote" placeholder="Not (ör. Aralık maaşı)" maxlength="60" value="${esc(ex ? ex.note : '')}">
+        ${dateInput(ex ? ex.date : (presetDate || todayKey()))}
+      </div>
+      ${actions(!!ex, 'save-income', ex ? 'Güncelle' : 'Geliri yaz')}
+    `, { type: 'income', id: ex ? ex.id : null, kind, presetDate });
+    if (!ex) focusAmount();
+  }
+
+  function saveIncome() {
+    const ctx = ui.sheet;
+    const amount = round2(parseAmount($('#fAmount').value));
+    const note = $('#fNote').value.trim();
+    const date = $('#fDate').value;
+    if (!(amount > 0)) { toast('Tutarı yazmayı unutma.'); $('#fAmount').focus(); return; }
+    if (!isDayKey(date)) { toast('Geçerli bir tarih seç.'); return; }
+
+    if (ctx.id) {
+      Object.assign(state.incomes.find(e => e.id === ctx.id), { amount, note, date, kind: ctx.kind });
+      toast('Güncellendi.');
+    } else {
+      state.incomes.push({ id: uid(), amount, note, date, kind: ctx.kind, createdAt: Date.now() });
+      toast(`${money(amount)} gelir yazıldı.`);
+    }
+    save(); closeSheet(); render();
+  }
+
+  /* ---------- Birikim ekle / düzenle ---------- */
+
+  function openSavingSheet(id, opts = {}) {
+    const ex = id ? state.savings.find(s => s.id === id) : null;
+    if (ex && ex.dir === 'out') return openUseSheet(ex.id);
+
+    const kind = opts.kind || (ex ? ex.kind : 'altin');
+    const unit = opts.unit && SAV[kind].units.includes(opts.unit) ? opts.unit : (ex && ex.kind === kind ? ex.unit : SAV[kind].units[0]);
+    const d = opts.draft || (ex
+      ? { amount: inputNum(ex.amount), qty: inputNum(ex.qty), price: inputNum(ex.price), note: ex.note, date: ex.date }
+      : { date: opts.date || todayKey() });
+    const cash = kind === 'nakit';
+    const us = unitShort(unit);
+
+    openSheet(`
+      ${ex ? '<h3>Birikimi düzenle</h3><p class="sub">Miktarı, fiyatı ya da tarihi değiştir.</p>' : typeSeg('birikim')}
+      ${cash
+        ? amountField(d.amount)
+        : `<div class="amount-field static"><span>₺</span><output id="fTotal" aria-live="polite">${numFmt.format(Math.round((parseAmount(d.qty) || 0) * (parseAmount(d.price) || 0)))}</output><em>toplam</em></div>`}
+      <div class="cat-grid" role="radiogroup" aria-label="Birikim türü">${pickChips('skind', SAVING_KINDS, kind, savColor)}</div>
+      ${SAV[kind].units.length > 1 ? `
+        <div class="unit-row" role="radiogroup" aria-label="Birim">
+          ${SAV[kind].units.map(u => `<button class="pill ${u === unit ? 'on' : ''}" data-action="pick" data-field="sunit" data-val="${esc(u)}" role="radio" aria-checked="${u === unit}">${esc(cap(u))}</button>`).join('')}
+        </div>` : ''}
+      ${cash ? '' : `
+        <div class="row2 even">
+          <label class="mini"><span>Miktar (${esc(us)})</span><input class="input" id="fQty" inputmode="decimal" placeholder="ör. 5" value="${esc(d.qty ?? '')}" autocomplete="off"></label>
+          <label class="mini"><span>Birim fiyat (₺/${esc(us)})</span><input class="input" id="fPrice" inputmode="decimal" placeholder="ör. 6.150" value="${esc(d.price ?? '')}" autocomplete="off"></label>
+        </div>`}
+      <div class="row2">
+        <input class="input" id="fNote" placeholder="Not (ör. Kuyumcu, ay başı)" maxlength="60" value="${esc(d.note ?? '')}">
+        ${dateInput(d.date || todayKey())}
+      </div>
+      ${actions(!!ex, 'save-saving', ex ? 'Güncelle' : 'Kumbaraya ekle')}
+    `, { type: 'saving', id: ex ? ex.id : null, kind, unit, presetDate: opts.date });
+
+    if (!ex && !opts.draft) setTimeout(() => (cash ? $('#fAmount') : $('#fQty'))?.focus(), 340);
+  }
+
+  function updateSavingTotal() {
+    const out = $('#fTotal');
+    if (!out) return;
+    const t = (parseAmount($('#fQty').value) || 0) * (parseAmount($('#fPrice').value) || 0);
+    out.textContent = numFmt.format(Math.round(t));
+  }
+
+  function saveSaving() {
+    const ctx = ui.sheet;
+    const note = $('#fNote').value.trim();
+    const date = $('#fDate').value;
+    let qty, price, amount;
+
+    if (ctx.kind === 'nakit') {
+      amount = round2(parseAmount($('#fAmount').value));
+      qty = amount; price = 1;
+      if (!(amount > 0)) { toast('Tutarı yazmayı unutma.'); $('#fAmount').focus(); return; }
+    } else {
+      qty = parseAmount($('#fQty').value);
+      price = parseAmount($('#fPrice').value);
+      if (!(qty > 0)) { toast('Ne kadar aldığını yaz.'); $('#fQty').focus(); return; }
+      if (!(price > 0)) { toast('Birim fiyatı yaz.'); $('#fPrice').focus(); return; }
+      amount = round2(qty * price);
+    }
+    if (!isDayKey(date)) { toast('Geçerli bir tarih seç.'); return; }
+
+    const rec = { kind: ctx.kind, unit: ctx.unit, qty, price, amount, note, date, dir: 'in' };
+    if (ctx.id) {
+      const ex = state.savings.find(s => s.id === ctx.id);
+      // Düzenleme sonrası eldeki miktar eksiye düşmesin.
+      const prev = { ...ex };
+      Object.assign(ex, rec);
+      const broken = holdings().some(h => h.qty < -0.0005);
+      if (broken) { Object.assign(ex, prev); toast('Bu birikimden kullandığın miktar, yeni miktardan fazla.'); return; }
+      toast('Birikim güncellendi.');
+    } else {
+      state.savings.push({ id: uid(), ...rec, createdAt: Date.now() });
+      const what = ctx.kind === 'nakit' ? money(amount) : holdingShort({ kind: ctx.kind, unit: ctx.unit, qty });
+      toast(`${what} kumbaraya eklendi.`);
+    }
+    save(); closeSheet(); render();
+  }
+
+  /* ---------- Birikimden kullan ---------- */
+
+  function openUseSheet(id, presetKey, draft) {
+    const ex = id ? state.savings.find(s => s.id === id) : null;
+    const hs = holdings(ex ? ex.id : undefined).filter(h => h.qty > 0.0005);
+    if (!hs.length) { toast('Kullanılacak birikim yok.'); return; }
+    const exKey = ex ? `${ex.kind}|${ex.unit}` : null;
+    const key = [presetKey, exKey, hs[0].key].find(k => k && hs.some(h => h.key === k)) || hs[0].key;
+    const h = hs.find(x => x.key === key);
+    const cash = h.kind === 'nakit';
+    const d = draft || (ex
+      ? { qty: inputNum(ex.qty), amount: inputNum(ex.qty), value: ex.value ? inputNum(ex.value) : '', note: ex.note, date: ex.date }
+      : { date: todayKey() });
+
+    openSheet(`
+      <h3>${ex ? 'Kullanımı düzenle' : 'Birikimden kullan'}</h3>
+      <p class="sub">Bozdurduğun ya da harcadığın birikimi düş.</p>
+      <div class="cat-grid" role="radiogroup" aria-label="Hangi birikim?">
+        ${hs.map(x => `<button class="chip ${x.key === key ? 'on' : ''}" data-action="pick" data-field="hkey" data-val="${esc(x.key)}" role="radio" aria-checked="${x.key === key}">
+          <i style="background:${savColor(x.kind)}"></i>${esc(holdingName(x.kind, x.unit))}</button>`).join('')}
+      </div>
+      <p class="have">Elinde <b>${esc(qtyText(h.qty, h.unit))}</b>${cash ? '' : ` · ortalama alış ${unitPrice(h.avg)}/${esc(unitShort(h.unit))}`}</p>
+      ${cash
+        ? amountField(d.amount)
+        : `<div class="row2 even">
+            <label class="mini"><span>Ne kadar? (${esc(unitShort(h.unit))})</span><input class="input" id="fQty" inputmode="decimal" placeholder="ör. 2" value="${esc(d.qty ?? '')}" autocomplete="off"></label>
+            <label class="mini"><span>Kaça bozdurdun? (₺)</span><input class="input" id="fValue" inputmode="decimal" placeholder="İsteğe bağlı" value="${esc(d.value ?? '')}" autocomplete="off"></label>
+          </div>`}
+      <div class="row2">
+        <input class="input" id="fNote" placeholder="Not (ör. Araba bakımı)" maxlength="60" value="${esc(d.note ?? '')}">
+        ${dateInput(d.date || todayKey())}
+      </div>
+      ${actions(!!ex, 'save-use', ex ? 'Güncelle' : 'Birikimden düş')}
+    `, { type: 'use', id: ex ? ex.id : null, key });
+  }
+
+  function saveUse() {
+    const ctx = ui.sheet;
+    const h = holdings(ctx.id || undefined).find(x => x.key === ctx.key);
+    if (!h) return;
+    const cash = h.kind === 'nakit';
+    const qty = cash ? round2(parseAmount($('#fAmount').value)) : parseAmount($('#fQty').value);
+    const valueRaw = cash ? '' : $('#fValue').value.trim();
+    const value = valueRaw ? round2(parseAmount(valueRaw)) : 0;
+    const note = $('#fNote').value.trim();
+    const date = $('#fDate').value;
+
+    if (!(qty > 0)) { toast(cash ? 'Tutarı yaz.' : 'Ne kadar kullandığını yaz.'); return; }
+    if (qty > h.qty + 0.0005) { toast(`Elinde ${qtyText(h.qty, h.unit)} var, daha fazlasını düşemezsin.`); return; }
+    if (!isDayKey(date)) { toast('Geçerli bir tarih seç.'); return; }
+
+    const amount = round2(cash ? qty : h.avg * qty); // maliyet üzerinden düşülür
+    const rec = { kind: h.kind, unit: h.unit, qty, price: cash ? 1 : round2(h.avg), amount, value: value > 0 ? value : 0, note, date, dir: 'out' };
+    if (ctx.id) Object.assign(state.savings.find(s => s.id === ctx.id), rec);
+    else state.savings.push({ id: uid(), ...rec, createdAt: Date.now() });
+    save(); closeSheet(); render();
+    toast(`${qtyText(qty, h.unit)} birikimden düşüldü.`);
+  }
+
+  function openHoldingSheet(key) {
+    const h = holdings().find(x => x.key === key);
+    if (!h) return;
+    const items = h.items.slice().sort(byNewest);
+    openSheet(`
+      <h3>${esc(holdingName(h.kind, h.unit))}</h3>
+      <p class="sub">Elinde ${esc(qtyText(h.qty, h.unit))} · maliyeti ${money(Math.round(h.cost))}${h.kind === 'nakit' ? '' : ` · ortalama ${unitPrice(h.avg)}/${esc(unitShort(h.unit))}`}</p>
+      <div class="list card flat">${items.map(savingRow).join('')}</div>
+      <p class="fine-line">Bir kayda dokunup düzenleyebilir ya da silebilirsin.</p>
+      <div class="sheet-actions">
+        <button class="btn ghost" data-action="use-saving" data-key="${esc(h.key)}" ${h.qty > 0.0005 ? '' : 'disabled'}>Kullan</button>
+        <button class="btn primary" data-action="add-saving" data-kind="${esc(h.kind)}" data-unit="${esc(h.unit)}">Üstüne ekle</button>
+      </div>
+    `, { type: 'holding', key });
+  }
+
+  /* ---------- Sabit gider ---------- */
+
+  function openRuleSheet(id) {
+    const r = id ? state.recurring.find(x => x.id === id) : null;
+    const cat = r ? r.cat : 'ev';
+    openSheet(`
+      <h3>${r ? 'Sabit gideri düzenle' : 'Yeni sabit gider'}</h3>
+      <p class="sub">Her ay ödeme gününde deftere kendiliğinden yazılır.</p>
+      ${amountField(r ? inputNum(r.amount) : '')}
+      <input class="input" id="fName" placeholder="Ad (ör. Kira, İnternet, Spor salonu)" maxlength="40" value="${esc(r ? r.name : '')}" style="margin-bottom:14px">
+      <div class="cat-grid" role="radiogroup" aria-label="Kategori">${pickChips('cat', CATEGORIES, cat, catColor)}</div>
+      <div class="row2 even">
+        <label class="mini"><span>Ayın kaçında?</span><input class="input" id="fDay" type="number" inputmode="numeric" min="1" max="31" value="${r ? r.day : new Date().getDate()}"></label>
+        ${r ? `<label class="mini"><span>Durum</span><button class="btn ghost" data-action="toggle-rule">${r.active ? 'Duraklat' : 'Devam ettir'}</button></label>` : '<span></span>'}
+      </div>
+      ${r ? '' : `
+        <label class="check"><input type="checkbox" id="fNow" checked>
+          <span>Ödeme günü bu ay geçtiyse, bu ayınkini de şimdi deftere yaz</span></label>`}
+      <p class="fine-line">31 seçersen kısa aylarda ayın son günü yazılır. Silsen de geçmiş kayıtlar defterde kalır.</p>
+      ${actions(!!r, 'save-rule', r ? 'Güncelle' : 'Sabit gideri kaydet')}
+    `, { type: 'rule', id: r ? r.id : null, cat });
+    if (!r) focusAmount();
+  }
+
+  function saveRule() {
+    const ctx = ui.sheet;
+    const amount = round2(parseAmount($('#fAmount').value));
+    const name = $('#fName').value.trim() || catName(ctx.cat);
+    const day = Number($('#fDay').value);
+    if (!(amount > 0)) { toast('Tutarı yazmayı unutma.'); $('#fAmount').focus(); return; }
+    if (!(day >= 1 && day <= 31 && Number.isInteger(day))) { toast('Ödeme günü 1 ile 31 arasında olmalı.'); return; }
+
+    const today = dayOnly(new Date());
+    if (ctx.id) {
+      Object.assign(state.recurring.find(r => r.id === ctx.id), { amount, name, day, cat: ctx.cat });
+      toast('Sabit gider güncellendi.');
+    } else {
+      const r = {
+        id: uid(), name, amount, cat: ctx.cat, day, active: true,
+        from: keyOf(new Date(today.getFullYear(), today.getMonth(), 1)), last: null, createdAt: Date.now(),
+      };
+      if (!$('#fNow').checked && dueDate(r, ymOf(today)) <= today) r.last = ymOf(today);
+      state.recurring.push(r);
+      toast(`${name} her ayın ${dayWithSuffix(day)} deftere yazılacak.`);
+    }
+    applyRecurring({ silent: true });
+    save(); closeSheet(); render();
+  }
+
+  function toggleRule(el) {
+    const r = state.recurring.find(x => x.id === ui.sheet.id);
+    if (!r) return;
+    const today = dayOnly(new Date());
+    r.active = !r.active;
+    if (r.active) {
+      // Duraklatılan aylar sonradan eklenmesin.
+      const nowYm = ymOf(today);
+      r.last = dueDate(r, nowYm) <= today ? nowYm : shiftYm(nowYm, -1);
+    }
     save();
-    closeSheet();
+    el.textContent = r.active ? 'Duraklat' : 'Devam ettir';
+    toast(r.active ? 'Sabit gider yeniden açıldı.' : 'Duraklatıldı. Devam ettirene kadar eklenmeyecek.');
     render();
   }
 
-  function openCloseDaySheet() {
-    const tk = todayKey();
-    const todays = state.expenses.filter(e => e.date === tk);
-    const total = sum(todays);
-    const top = Object.entries(todays.reduce((m, e) => (m[e.cat] = (m[e.cat] || 0) + e.amount, m), {}))
+  /* ---------- Silme ---------- */
+
+  function deleteCurrent() {
+    const ctx = ui.sheet;
+    if (!ctx || !ctx.id) return;
+    if (ctx.type === 'expense') state.expenses = state.expenses.filter(x => x.id !== ctx.id);
+    if (ctx.type === 'income') state.incomes = state.incomes.filter(x => x.id !== ctx.id);
+    if (ctx.type === 'rule') state.recurring = state.recurring.filter(x => x.id !== ctx.id);
+    if (ctx.type === 'saving' || ctx.type === 'use') {
+      const keep = state.savings.filter(x => x.id !== ctx.id);
+      const before = state.savings;
+      state.savings = keep;
+      if (holdings().some(h => h.qty < -0.0005)) {
+        state.savings = before;
+        toast('Önce bu birikimden yapılan kullanımları sil.');
+        return;
+      }
+    }
+    save(); closeSheet(); render();
+    toast(ctx.type === 'rule' ? 'Sabit gider silindi. Geçmiş kayıtlar defterde kalır.' : 'Silindi.');
+  }
+
+  /* ---------- Günü kapat ---------- */
+
+  function openCloseDaySheet(day = todayKey()) {
+    const isToday = day === todayKey();
+    const items = state.expenses.filter(e => e.date === day);
+    const total = sum(items);
+    const top = Object.entries(items.reduce((m, e) => (m[e.cat] = (m[e.cat] || 0) + e.amount, m), {}))
       .sort((a, b) => b[1] - a[1])[0];
+    const word = isToday ? 'Bugün' : 'Dün';
 
     openSheet(`
-      <h3>Bugünü kapat</h3>
-      <p class="sub">${todays.length ? 'Unuttuğun bir harcama kalmadıysa, defteri kapatalım.' : 'Bugün hiç harcama yazmadın. Gerçekten harcamasız bir gün müydü?'}</p>
+      <h3>${isToday ? 'Bugünü kapat' : 'Dünü kapat'}</h3>
+      <p class="sub">${items.length
+        ? 'Unuttuğun bir harcama kalmadıysa, defteri kapatalım.'
+        : `${word} hiç harcama yazmadın. Gerçekten harcamasız bir gün müydü?`}</p>
       <div class="recap">
         <div><small>Toplam</small><b>${money(total)}</b></div>
         <div><small>${top ? 'En çok' : 'Kayıt'}</small><b>${top ? esc(catName(top[0])) : '0'}</b></div>
       </div>
-      <p class="eyebrow">Bugün nasıl geçti?</p>
+      <p class="eyebrow">${word} nasıl geçti?</p>
       <div class="moods" role="radiogroup">
         ${MOODS.map(m => `<button class="mood" data-action="pick-mood" data-mood="${m.id}" role="radio" aria-checked="false">${coinStack(m.coins)}${m.label}</button>`).join('')}
       </div>
@@ -721,23 +1448,77 @@
         <button class="btn ghost" data-action="add-from-close">Bir şey ekle</button>
         <button class="btn primary" data-action="confirm-close">Defteri kapat</button>
       </div>
-    `, { type: 'close', mood: null });
+    `, { type: 'close', mood: null, day });
   }
 
   function confirmClose() {
-    const tk = todayKey();
-    state.closed[tk] = { mood: ui.sheet.mood, note: ($('#fDayNote').value || '').trim(), at: Date.now() };
+    const day = ui.sheet.day;
+    state.closed[day] = { mood: ui.sheet.mood, note: ($('#fDayNote').value || '').trim(), at: Date.now() };
     save();
     closeSheet();
-    const s = streak();
-    toast(s > 1 ? `Defter kapandı. ${s} gündür buradasın.` : 'Defter kapandı. Yarın görüşürüz.');
+    const { n } = streakInfo();
+    if (day !== todayKey()) toast(n > 1 ? `Dün kapandı. Serin kurtuldu: ${n} gün.` : 'Dün kapandı.');
+    else toast(n > 1 ? `Defter kapandı. ${n} gündür buradasın.` : 'Defter kapandı. Yarın görüşürüz.');
     render();
+    syncReminders();
+  }
+
+  /* ================= Akşam hatırlatması ================= */
+
+  /** Önümüzdeki 7 akşam için bildirim kurar; kapatılmış günleri atlar. */
+  async function syncReminders() {
+    if (!Notifs) return;
+    try {
+      const pending = await Notifs.getPending();
+      const ours = (pending.notifications || []).filter(n => n.id >= 100 && n.id < 120);
+      if (ours.length) await Notifs.cancel({ notifications: ours.map(n => ({ id: n.id })) });
+
+      const rem = state.settings.reminder;
+      if (!rem.on) return;
+      const [hh, mm] = String(rem.time || '21:00').split(':').map(Number);
+      const now = new Date();
+      const { n } = streakInfo(now);
+      const list = [];
+      for (let i = 0; i < 7; i++) {
+        const at = addDays(now, i);
+        at.setHours(hh, mm, 0, 0);
+        if (at <= now || state.closed[keyOf(at)]) continue;
+        const body = i === 0 && n > 1
+          ? `${n} günlük serin seni bekliyor. Bugünü kapatmayı unutma.`
+          : REMINDER_LINES[at.getDate() % REMINDER_LINES.length];
+        list.push({ id: 100 + i, title: 'paraNerde', body, schedule: { at, allowWhileIdle: true } });
+      }
+      if (list.length) await Notifs.schedule({ notifications: list });
+    } catch (err) {
+      console.warn('Hatırlatma kurulamadı', err);
+    }
+  }
+
+  async function setReminder(on) {
+    if (on && Notifs) {
+      try {
+        let p = await Notifs.checkPermissions();
+        if (p.display !== 'granted') p = await Notifs.requestPermissions();
+        if (p.display !== 'granted') {
+          toast('Bildirim izni verilmedi. Telefon ayarlarından açabilirsin.');
+          const box = $('#setReminder'); if (box) box.checked = false;
+          return;
+        }
+      } catch {
+        toast('Bildirim izni alınamadı.');
+        return;
+      }
+    }
+    state.settings.reminder.on = on;
+    save();
+    await syncReminders();
+    toast(on ? `Hatırlatma açık · her akşam saat ${state.settings.reminder.time}` : 'Hatırlatma kapatıldı.');
   }
 
   /* ================= Veri işlemleri ================= */
 
   function exportData() {
-    const blob = new Blob([JSON.stringify({ app: 'paraNerde', version: 1, exportedAt: new Date().toISOString(), ...state }, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ app: 'paraNerde', version: 2, exportedAt: new Date().toISOString(), ...state }, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = `paranerde-yedek-${todayKey()}.json`;
@@ -750,11 +1531,12 @@
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const data = normalize(JSON.parse(reader.result));
-        state = data;
+        state = normalize(JSON.parse(reader.result));
+        applyRecurring({ silent: true });
         save();
-        toast(`Yedek geri yüklendi: ${data.expenses.length} kayıt.`);
+        toast(`Yedek geri yüklendi: ${state.expenses.length} harcama.`);
         render();
+        syncReminders();
       } catch {
         toast('Bu dosya okunamadı.');
       }
@@ -782,81 +1564,129 @@
     ];
 
     const today = dayOnly(new Date());
-    const out = [];
-    const closed = {};
+    const start = addDays(today, -75);
+    const at = (i, h = 10) => { const d = addDays(today, -i); d.setHours(h); return d.getTime(); };
+    const expenses = [], incomes = [], savings = [], closed = {};
+
     for (let i = 75; i >= 0; i--) {
       const d = addDays(today, -i), k = keyOf(d);
       const weekend = d.getDay() === 0 || d.getDay() === 6;
       plan.forEach(([cat, p, lo, hi, notes]) => {
         if (rnd() < p * (weekend && cat === 'eglence' ? 2.5 : 1)) {
           const t = new Date(d); t.setHours(8 + Math.floor(rnd() * 13), Math.floor(rnd() * 60));
-          out.push({ id: uid() + i + cat, cat, amount: between(lo, hi), note: pick(notes), date: k, createdAt: t.getTime() });
+          expenses.push({ id: uid() + i + cat, cat, amount: between(lo, hi), note: pick(notes), date: k, createdAt: t.getTime() });
         }
       });
-      if (d.getDate() === 3) out.push({ id: uid() + 'el' + i, cat: 'ev', amount: between(700, 1100), note: 'Elektrik faturası', date: k, createdAt: d.getTime() + 36e6 });
-      if (d.getDate() === 8) out.push({ id: uid() + 'in' + i, cat: 'ev', amount: 549, note: 'İnternet', date: k, createdAt: d.getTime() + 36e6 });
-      if (d.getDate() === 12) out.push({ id: uid() + 'mz' + i, cat: 'abonelik', amount: 99, note: 'Müzik aboneliği', date: k, createdAt: d.getTime() + 36e6 });
-      if (d.getDate() === 20) out.push({ id: uid() + 'dz' + i, cat: 'abonelik', amount: 229, note: 'Dizi platformu', date: k, createdAt: d.getTime() + 36e6 });
+      if (d.getDate() === 3) expenses.push({ id: uid() + 'el' + i, cat: 'ev', amount: between(700, 1100), note: 'Elektrik faturası', date: k, createdAt: at(i, 11) });
+      if (d.getDate() === 1) incomes.push({ id: uid() + 'ms' + i, kind: 'maas', amount: 75000, note: `${cap(new Intl.DateTimeFormat('tr-TR', { month: 'long' }).format(d))} maaşı`, date: k, createdAt: at(i, 9) });
       if (i > 0 && (i < 12 || rnd() < 0.8)) closed[k] = { mood: pick(MOODS).id, note: '', at: d.getTime() };
     }
 
-    state.expenses = out;
+    incomes.push({ id: uid() + 'fr', kind: 'ek', amount: 7500, note: 'Serbest iş', date: keyOf(addDays(today, -40)), createdAt: at(40, 18) });
+    incomes.push({ id: uid() + 'sl', kind: 'ek', amount: 2400, note: 'İkinci el satış', date: keyOf(addDays(today, -10)), createdAt: at(10, 18) });
+
+    const sv = (i, kind, unit, qty, price, note, dir = 'in', value = 0) => savings.push({
+      id: uid() + 's' + i + kind, kind, unit, qty, price, amount: round2(qty * price), note, date: keyOf(addDays(today, -i)), dir, value, createdAt: at(i, 13),
+    });
+    sv(70, 'altin', 'gram', 5, 5950, 'Ay başı altını');
+    sv(55, 'doviz', 'dolar', 300, 46.2, 'Kenara dolar');
+    sv(40, 'altin', 'gram', 3, 6080, 'Serbest işten');
+    sv(25, 'nakit', '₺', 10000, 1, 'Acil durum fonu');
+    sv(12, 'nakit', '₺', 2000, 1, 'Araba bakımı', 'out');
+    sv(6, 'altin', 'çeyrek', 1, 10150, '');
+    sv(0, 'altin', 'gram', 2, 6240, 'Maaştan altın');
+
+    const from = keyOf(new Date(start.getFullYear(), start.getMonth(), 1));
+    const rule = (name, amount, cat, day) => ({ id: uid() + name, name, amount, cat, day, active: true, from, last: null, createdAt: Date.now() });
+
+    state.expenses = expenses;
+    state.incomes = incomes;
+    state.savings = savings;
+    state.recurring = [
+      rule('Kira', 17500, 'ev', 5),
+      rule('İnternet', 549, 'ev', 8),
+      rule('Müzik aboneliği', 99, 'abonelik', 12),
+      rule('Spor salonu', 1400, 'saglik', 15),
+      rule('Dizi platformu', 229, 'abonelik', 20),
+    ];
     state.closed = closed;
-    if (!state.settings.budget) state.settings.budget = 25000;
+    if (!state.settings.budget) state.settings.budget = 55000;
+    applyRecurring({ silent: true });
     save();
   }
 
   /* ================= Olaylar ================= */
 
+  const SAVE_BY_TYPE = { expense: saveExpense, income: saveIncome, saving: saveSaving, use: saveUse, rule: saveRule };
+
   document.addEventListener('click', e => {
     const el = e.target.closest('[data-tab], [data-action]');
-    if (!el) return;
+    if (!el || el.disabled) return;
 
     if (el.dataset.tab) {
       ui.tab = el.dataset.tab;
-      if (ui.tab === 'rapor') ui.report.anchor = ui.report.anchor || new Date();
       render();
       window.scrollTo({ top: 0, behavior: 'instant' });
       return;
     }
 
-    const a = el.dataset.action;
-    switch (a) {
-      case 'add': openExpenseSheet(); break;
-      case 'edit': openExpenseSheet(el.dataset.id); break;
-      case 'go': ui.tab = el.dataset.to; render(); break;
-      case 'close-day': openCloseDaySheet(); break;
+    const d = el.dataset;
+    switch (d.action) {
+      case 'add': openAddSheet(d.type); break;
+      case 'add-type': openAddSheet(d.type, ui.sheet && ui.sheet.presetDate); break;
+      case 'edit': openExpenseSheet(d.id); break;
+      case 'edit-income': openIncomeSheet(d.id); break;
+      case 'edit-saving': openSavingSheet(d.id); break;
+      case 'edit-rule': openRuleSheet(d.id); break;
+      case 'add-rule': openRuleSheet(); break;
+      case 'add-saving': openSavingSheet(null, { kind: d.kind, unit: d.unit }); break;
+      case 'use-saving': openUseSheet(null, d.key); break;
+      case 'holding': openHoldingSheet(d.key); break;
+      case 'toggle-rule': toggleRule(el); break;
+      case 'go': ui.tab = d.to; render(); break;
+      case 'open-defter':
+        ui.tab = 'defter'; ui.history.view = d.view; render();
+        window.scrollTo({ top: 0, behavior: 'instant' });
+        break;
+      case 'hist-view': ui.history.view = d.view; render(); break;
+      case 'close-day': openCloseDaySheet(d.day); break;
 
-      case 'pick-cat':
-        ui.sheet.cat = el.dataset.cat;
-        el.parentElement.querySelectorAll('.chip').forEach(c => {
+      case 'pick': {
+        const f = d.field, v = d.val;
+        if (f === 'skind') { openSavingSheet(ui.sheet.id, { kind: v, draft: readDraft() }); break; }
+        if (f === 'sunit') { openSavingSheet(ui.sheet.id, { kind: ui.sheet.kind, unit: v, draft: readDraft() }); break; }
+        if (f === 'hkey') { openUseSheet(ui.sheet.id, v, readDraft()); break; }
+        ui.sheet[f] = v;
+        el.parentElement.querySelectorAll('[data-action="pick"]').forEach(c => {
           const on = c === el; c.classList.toggle('on', on); c.setAttribute('aria-checked', on);
         });
         break;
+      }
       case 'save-expense': saveExpense(); break;
-      case 'delete':
-        if (el.dataset.armed) {
-          state.expenses = state.expenses.filter(x => x.id !== ui.sheet.id);
-          save(); closeSheet(); toast('Silindi.'); render();
-        } else {
-          el.dataset.armed = '1'; el.textContent = 'Emin misin?';
-        }
-        break;
+      case 'save-income': saveIncome(); break;
+      case 'save-saving': saveSaving(); break;
+      case 'save-use': saveUse(); break;
+      case 'save-rule': saveRule(); break;
+      case 'delete': if (armed(el, 'Emin misin?')) deleteCurrent(); break;
 
       case 'pick-mood':
-        ui.sheet.mood = el.dataset.mood;
+        ui.sheet.mood = d.mood;
         el.parentElement.querySelectorAll('.mood').forEach(m => {
           const on = m === el; m.classList.toggle('on', on); m.setAttribute('aria-checked', on);
         });
         break;
       case 'confirm-close': confirmClose(); break;
-      case 'add-from-close': closeSheet(); setTimeout(() => openExpenseSheet(), 330); break;
+      case 'add-from-close': {
+        const day = ui.sheet.day;
+        closeSheet(); setTimeout(() => openExpenseSheet(null, day), 330);
+        break;
+      }
 
-      case 'mode': ui.report.mode = el.dataset.mode; ui.report.anchor = new Date(); render(); break;
-      case 'shift': ui.report.anchor = shiftAnchor(ui.report.mode, ui.report.anchor, Number(el.dataset.n)); render(); break;
-      case 'open-day': ui.report.mode = 'gun'; ui.report.anchor = fromKey(el.dataset.key); render(); break;
+      case 'mode': ui.report.mode = d.mode; ui.report.anchor = new Date(); render(); break;
+      case 'shift': ui.report.anchor = shiftAnchor(ui.report.mode, ui.report.anchor, Number(d.n)); render(); break;
+      case 'open-day': ui.report.mode = 'gun'; ui.report.anchor = fromKey(d.key); render(); break;
 
-      case 'filter': ui.history.cat = el.dataset.cat || null; render(); break;
+      case 'filter': ui.history.cat = d.cat || null; render(); break;
 
       case 'export': exportData(); break;
       case 'import':
@@ -864,27 +1694,36 @@
         break;
       case 'demo':
         if (state.expenses.length && !armed(el, 'Kayıtların örneklerle değişecek. Tekrar dokun')) break;
-        seedDemo(); ui.tab = 'bugun'; render(); toast('Örnek veriler yüklendi.');
+        seedDemo(); ui.tab = 'bugun'; render(); toast('Örnek veriler yüklendi.'); syncReminders();
         break;
       case 'wipe':
         if (armed(el, 'Her şey kalıcı olarak silinecek. Emin misin? Tekrar dokun')) {
-          state = defaultState(); save(); render(); toast('Her şey silindi. Temiz bir sayfa.');
+          state = defaultState(); save(); render(); syncReminders(); toast('Her şey silindi. Temiz bir sayfa.');
         }
         break;
     }
   });
 
   document.addEventListener('input', e => {
-    if (e.target.id === 'histSearch') { ui.history.q = e.target.value; renderHistoryList(); }
+    const id = e.target.id;
+    if (id === 'histSearch') { ui.history.q = e.target.value; renderHistoryList(); }
+    if (id === 'fQty' || id === 'fPrice') updateSavingTotal();
   });
 
   document.addEventListener('change', e => {
     const t = e.target;
     if (t.id === 'importFile' && t.files[0]) { importData(t.files[0]); t.value = ''; return; }
+    if (t.id === 'setReminder') { setReminder(t.checked); return; }
+    if (t.id === 'setReminderTime') {
+      if (!/^\d{2}:\d{2}$/.test(t.value)) return;
+      state.settings.reminder.time = t.value; save(); syncReminders();
+      toast(state.settings.reminder.on ? `Hatırlatma saati ${t.value} oldu.` : 'Saat kaydedildi.');
+      return;
+    }
     const key = t.dataset.setting;
     if (!key) return;
     if (key === 'budget') {
-      const v = t.value.trim() ? parseAmount(t.value) : 0;
+      const v = t.value.trim() ? round2(parseAmount(t.value)) : 0;
       if (Number.isNaN(v) || v < 0) { toast('Bütçe için geçerli bir tutar yaz.'); return; }
       state.settings.budget = v;
     } else {
@@ -897,13 +1736,21 @@
 
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && ui.sheet) closeSheet();
-    if (e.key === 'Enter' && ui.sheet?.type === 'expense' && e.target.tagName === 'INPUT') { e.preventDefault(); saveExpense(); }
+    if (e.key === 'Enter' && ui.sheet && SAVE_BY_TYPE[ui.sheet.type] && e.target.tagName === 'INPUT') {
+      e.preventDefault();
+      SAVE_BY_TYPE[ui.sheet.type]();
+    }
   });
 
   $('#backdrop').addEventListener('click', closeSheet);
 
-  // Uygulamaya geri dönüldüğünde (ör. ertesi gün) ekranı tazele.
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && !ui.sheet) render(); });
+  // Uygulamaya geri dönüldüğünde (ör. ertesi gün) sabit giderleri işle ve ekranı tazele.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    applyRecurring();
+    if (!ui.sheet) render();
+    syncReminders();
+  });
   darkMQ.addEventListener?.('change', render);
 
   let toastTimer;
@@ -912,7 +1759,7 @@
     t.textContent = msg;
     t.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.remove('show'), 2400);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
   }
 
   // Kullanıcı tema seçtiyse uygula; "Cihaza göre"de yalnızca kendi koyduğumuzu kaldır.
@@ -933,9 +1780,11 @@
   if (views[hash]) ui.tab = hash;
   // Önizleme sürümü boş açılmasın diye örnek verilerle başlar.
   if (window.PARANERDE_DEMO && !state.expenses.length && !Object.keys(state.closed).length) seedDemo();
+  applyRecurring();
   render();
+  syncReminders();
 
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  if (!isNative && 'serviceWorker' in navigator && location.protocol.startsWith('http')) {
     window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
   }
 })();

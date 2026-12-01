@@ -1,5 +1,5 @@
 /* paraNerde service worker — uygulama kabuğunu önbelleğe alır, çevrimdışı açılır. */
-const CACHE = 'paranerde-v0.2.0';
+const CACHE = 'paranerde-v0.3.0';
 const SHELL = ['./', 'index.html', 'css/fonts.css', 'css/style.css', 'js/app.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 
 self.addEventListener('install', e => {

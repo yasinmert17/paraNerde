@@ -5,5 +5,11 @@
   "backgroundColor": "#F4EFE4",
   "android": {
     "adjustMarginsForEdgeToEdge": "auto"
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_paranerde",
+      "iconColor": "#A7844C"
+    }
   }
 }

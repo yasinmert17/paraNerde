@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bildirim çubuğundaki tek renkli paraNerde "N" ikonu -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M5,4h4.2l6.3,10.2V6.5H13.8V4H19v2.5h-1.3V20h-2.6L8.6,9.6v7.9h1.7V20H5v-2.5h1.3V6.5H5z" />
+</vector>
