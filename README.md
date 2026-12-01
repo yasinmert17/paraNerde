@@ -2,7 +2,7 @@
 
 **Paran nereye gidiyor?** Harcamalarını birkaç saniyede yaz; günlük, haftalık ve aylık raporlarla paranın nereye aktığını sakin sakin gör.
 
-> Sürüm 0.4. Temel akış çalışıyor, geliştirmeler yolda.
+> Sürüm 0.5. Temel akış çalışıyor, geliştirmeler yolda.
 
 <p>
   <img src="docs/bugun.png" width="260" alt="Bugün ekranı">
@@ -23,6 +23,9 @@
 - **Defter:** Tüm kayıtlar gün gün; arama ve kategori filtresi.
 - **Gün kapatma ritüeli:** Her akşam “Bugünü kapat” ile günü gözden geçir, nasıl geçtiğini coinlerle işaretle, seriyi büyüt. Dünü unuttuysan ertesi gün öğlene kadar kapatıp serini kurtarabilirsin.
 - **Akşam hatırlatması (telefon uygulaması):** Seçtiğin saatte bildirim; o günü kapattıysan rahatsız etmez.
+- **Coin kasası:** Günü kapat +1, harcamasız gün +2, her 7 günlük seri +5, her 30 günlük seri +15. Seviyeler: Çırak → Kalfa → Usta → Sarraf → Hazinedar.
+- **Ayın özeti:** Ay bitince ana ekranda “… nasıl geçti?” kartı: toplam, geçen ayla kıyas, en çok nereye gitti, gelir/birikim/kalan, kapatılan günler, harcamasız günler, coinler, ruh hâli. Paylaşılabilir görsel (tutarlar isteğe bağlı).
+- **Kategori bütçeleri:** Her kategoriye aylık sınır; dolmaya yaklaşınca ve aşınca uyarı, raporda bütçeye göre çubuk.
 - **Günün sözü:** Her gün bir atasözü.
 - **Açık & koyu tema:** Fildişi–zümrüt–pirinç ve gece yeşili.
 - **Uygulama gibi:** Android için APK, iPhone için Xcode projesi hazır (Capacitor). Web sürümü de “Ana ekrana ekle” ile kurulur, internet olmadan açılır (PWA).
@@ -78,8 +81,6 @@ scripts/               Derleme ve yazı tipi betikleri
 
 ## Yol haritası
 
-- [ ] Kategori bazlı bütçeler
-- [ ] Seriye bağlı coin ödülleri
 - [ ] Hesap ve cihazlar arası eşitleme
-- [ ] Aylık özet kartı (paylaşılabilir)
+- [ ] iPhone'da hatırlatma (Web Push ya da iOS uygulaması)
 - [ ] App Store ve Google Play'e yayın (öncesinde Altınkaynak verisinin kullanım koşulları/izni netleştirilmeli)

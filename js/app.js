@@ -89,12 +89,23 @@
 
   const WEEK_LETTERS = ['P', 'S', 'Ç', 'P', 'C', 'C', 'P'];
 
+  // Kasa seviyeleri: çarşının ustalık basamakları.
+  const LEVELS = [
+    { min: 0, name: 'Çırak' },
+    { min: 50, name: 'Kalfa' },
+    { min: 150, name: 'Usta' },
+    { min: 400, name: 'Sarraf' },
+    { min: 1000, name: 'Hazinedar' },
+  ];
+
   /* ================= Telefon (Capacitor) ================= */
 
   const Cap = window.Capacitor;
   const isNative = !!(Cap && Cap.isNativePlatform && Cap.isNativePlatform());
   const Notifs = isNative ? Cap.Plugins && Cap.Plugins.LocalNotifications : null;
   const NativeHttp = isNative ? Cap.Plugins && Cap.Plugins.CapacitorHttp : null;
+  const ShareP = isNative ? Cap.Plugins && Cap.Plugins.Share : null;
+  const FS = isNative ? Cap.Plugins && Cap.Plugins.Filesystem : null;
 
   /* ================= Durum ================= */
 
@@ -104,6 +115,8 @@
     savings: [],
     recurring: [],
     closed: {},
+    catBudgets: {},
+    seenSummary: '',
     settings: { name: '', budget: 0, theme: 'auto', lastCat: 'yeme', reminder: { on: false, time: '21:00' }, rent: { on: null, ruleId: null } },
   });
 
@@ -123,6 +136,8 @@
       savings: list(s.savings, e => okEntry(e) && SAV[e.kind] && (e.dir === 'in' || e.dir === 'out') && typeof e.qty === 'number'),
       recurring: list(s.recurring, r => r && typeof r.amount === 'number' && r.day >= 1 && r.day <= 31 && isDayKey(r.from)),
       closed: s.closed && typeof s.closed === 'object' ? s.closed : {},
+      catBudgets: Object.fromEntries(Object.entries(s.catBudgets || {}).filter(([k, v]) => CAT[k] && typeof v === 'number' && v > 0)),
+      seenSummary: typeof s.seenSummary === 'string' ? s.seenSummary : '',
       settings,
     };
   }
@@ -610,6 +625,217 @@
       : `Kira her ayın ${dayWithSuffix(day)} bütçenden düşülecek.`);
   }
 
+  /* ---------- Coin ve kasa ---------- */
+
+  /** Kazanılan coinler kayıtlardan hesaplanır; dünü sonradan kapatmak da sayılır. */
+  function coinLedger() {
+    const days = Object.keys(state.closed).filter(isDayKey).sort();
+    const spent = new Set(state.expenses.filter(e => !e.recurringId).map(e => e.date));
+    const out = [];
+    let prev = null, run = 0;
+    for (const k of days) {
+      run = prev && keyOf(addDays(fromKey(prev), 1)) === k ? run + 1 : 1;
+      prev = k;
+      out.push({ date: k, amount: 1, reason: 'Defter kapandı' });
+      if (!spent.has(k)) out.push({ date: k, amount: 2, reason: 'Harcamasız gün' });
+      if (run % 30 === 0) out.push({ date: k, amount: 15, reason: `${run} günlük seri` });
+      else if (run % 7 === 0) out.push({ date: k, amount: 5, reason: `${run} günlük seri` });
+    }
+    return out;
+  }
+
+  function coinInfo() {
+    const ledger = coinLedger();
+    const total = ledger.reduce((t, e) => t + e.amount, 0);
+    let i = 0;
+    LEVELS.forEach((l, j) => { if (total >= l.min) i = j; });
+    const level = LEVELS[i], next = LEVELS[i + 1];
+    const pct = next ? ((total - level.min) / (next.min - level.min)) * 100 : 100;
+    return { ledger, total, level, next, pct };
+  }
+
+  /* ---------- Kategori bütçeleri ---------- */
+
+  const catBudget = id => Number(state.catBudgets[id]) || 0;
+
+  function budgetStatus(cat, date = new Date()) {
+    const budget = catBudget(cat);
+    if (!budget) return null;
+    const spent = sum(expensesIn(periodRange('ay', date)).filter(e => e.cat === cat));
+    return { cat, budget, spent, pct: (spent / budget) * 100, left: round2(budget - spent) };
+  }
+
+  /** Harcama yazıldıktan sonra o kategorinin bütçesi dolmak üzereyse haber ver. */
+  function budgetNudge(cat, date) {
+    if (date.slice(0, 7) !== ymOf(new Date())) return;
+    const st = budgetStatus(cat);
+    if (!st) return;
+    if (st.left < 0) toast(`${catName(cat)} bütçesi ${money(-st.left)} aşıldı.`);
+    else if (st.pct >= 85) toast(`${catName(cat)} bütçesinde ${money(st.left)} kaldı.`);
+  }
+
+  const cbTotalText = () => {
+    const t = round2(Object.values(state.catBudgets).reduce((a, b) => a + b, 0));
+    const b = Number(state.settings.budget) || 0;
+    return t ? `Kategori sınırları toplamı ${money(t)}${b ? ` · aylık bütçen ${money(b)}` : ''}` : 'Henüz sınır yok.';
+  };
+
+  /* ---------- Aylık özet ---------- */
+
+  function monthReport(ym) {
+    const start = fromKey(`${ym}-01`);
+    const r = periodRange('ay', start);
+    const today = dayOnly(new Date());
+    const isCurrent = r.end >= today;
+    const lastDay = isCurrent ? today : r.end;
+    const elapsed = Math.max(0, Math.round((lastDay - r.start) / 864e5) + 1);
+
+    const items = expensesIn(r);
+    const total = sum(items);
+    const prevStart = new Date(start.getFullYear(), start.getMonth() - 1, 1);
+    let prevRange = periodRange('ay', prevStart);
+    if (isCurrent) {
+      const end = addDays(prevStart, elapsed - 1);
+      prevRange = { start: prevStart, end: end > prevRange.end ? prevRange.end : end };
+    }
+    const prevTotal = sum(expensesIn(prevRange));
+
+    const byCat = {};
+    items.forEach(e => { byCat[e.cat] = (byCat[e.cat] || 0) + e.amount; });
+    const cats = Object.entries(byCat)
+      .map(([cat, v]) => ({ cat, total: round2(v), pct: total ? (v / total) * 100 : 0 }))
+      .sort((a, b) => b.total - a.total);
+
+    const spentDays = new Set(items.filter(e => !e.recurringId).map(e => e.date));
+    let closedDays = 0, quiet = 0;
+    const moods = { olculu: 0, dengeli: 0, kacti: 0 };
+    for (let i = 0; i < elapsed; i++) {
+      const k = keyOf(addDays(r.start, i));
+      const c = state.closed[k];
+      if (c) { closedDays++; if (c.mood in moods) moods[c.mood]++; }
+      if (!spentDays.has(k)) quiet++;
+    }
+    const coins = coinLedger().filter(e => e.date.startsWith(ym)).reduce((t, e) => t + e.amount, 0);
+
+    return {
+      ym, start, total, prevTotal, cats, elapsed, closedDays, quiet, moods, coins, isCurrent,
+      m: monthSummary(start),
+      delta: prevTotal ? ((total - prevTotal) / prevTotal) * 100 : null,
+      cmpLabel: isCurrent ? 'Geçen ayın aynı günlerine göre' : 'Geçen aya göre',
+      title: cap(fMonthYear.format(start)),
+    };
+  }
+
+  function verdict(rep) {
+    if (!rep.total) return 'Bu ay deftere harcama yazılmamış.';
+    if (rep.delta === null) return 'İlk ayın tamam. Defterin artık seni tanıyor.';
+    const p = Math.round(Math.abs(rep.delta));
+    if (rep.delta <= -1) return `${rep.cmpLabel} %${p} daha az harcadın. Böyle devam.`;
+    if (rep.delta < 1) return 'Geçen ayla neredeyse aynı harcadın. İstikrar da bir başarı.';
+    return `${rep.cmpLabel} %${p} daha fazla harcadın. Gelecek ay ${catName(rep.cats[0].cat)} tarafına göz kulak ol.`;
+  }
+
+  function roundRect(g, x, y, w, h, r) {
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r);
+    g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r);
+    g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+  }
+
+  /** Paylaşılacak özet görseli (1080×1350). Tutarlar isteğe bağlı. */
+  async function summaryCanvas(rep, showAmounts) {
+    try {
+      await Promise.all(['600 90px "Cormorant Garamond"', '500 120px Manrope', '600 30px Manrope', '400 30px Manrope']
+        .map(f => document.fonts.load(f)));
+    } catch { /* yedek yazı tipiyle devam */ }
+
+    const W = 1080, H = 1350;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    const ivory = '#F3EDE0', muted = '#B9C2B4', gold = '#CDB07C';
+    const serif = '"Cormorant Garamond", Georgia, serif', sans = 'Manrope, system-ui, sans-serif';
+    const text = (str, x, y, font, color, align = 'left') => { g.font = font; g.fillStyle = color; g.textAlign = align; g.fillText(str, x, y); };
+
+    g.fillStyle = '#1D382E'; g.fillRect(0, 0, W, H);
+    const glow = g.createRadialGradient(W, 0, 0, W, 0, 900);
+    glow.addColorStop(0, 'rgba(205,176,124,.22)'); glow.addColorStop(1, 'rgba(205,176,124,0)');
+    g.fillStyle = glow; g.fillRect(0, 0, W, H);
+    g.strokeStyle = 'rgba(205,176,124,.38)'; g.lineWidth = 3; roundRect(g, 40, 40, W - 80, H - 80, 44); g.stroke();
+
+    g.font = `600 52px ${serif}`; g.textAlign = 'left';
+    let x = 100;
+    for (const [part, col] of [['para', ivory], ['N', gold], ['erde', ivory]]) { g.fillStyle = col; g.fillText(part, x, 150); x += g.measureText(part).width; }
+    text('AYIN ÖZETİ', W - 100, 148, `600 24px ${sans}`, muted, 'right');
+    text(rep.title, 100, 300, `600 92px ${serif}`, ivory);
+
+    if (showAmounts) {
+      text(money(Math.round(rep.total)), 96, 460, `500 120px ${sans}`, ivory);
+      text('harcandı', 100, 520, `400 32px ${sans}`, muted);
+    } else if (rep.cats[0]) {
+      text(`%${Math.round(rep.cats[0].pct)}`, 96, 460, `500 120px ${sans}`, ivory);
+      text(`en büyük pay: ${catName(rep.cats[0].cat)}`, 100, 520, `400 32px ${sans}`, muted);
+    }
+    if (rep.delta !== null) {
+      text(`${rep.cmpLabel} %${Math.round(Math.abs(rep.delta))} ${rep.delta > 0 ? 'daha fazla' : 'daha az'}`, 100, 580, `600 30px ${sans}`, gold);
+    }
+
+    let y = 690;
+    text('PARA EN ÇOK BURAYA GİTTİ', 100, y, `600 22px ${sans}`, muted);
+    y += 62;
+    for (const cat of rep.cats.slice(0, 3)) {
+      text(catName(cat.cat), 100, y, `600 32px ${sans}`, ivory);
+      text(showAmounts ? `${money(Math.round(cat.total))} · %${Math.round(cat.pct)}` : `%${Math.round(cat.pct)}`, W - 100, y, `600 30px ${sans}`, ivory, 'right');
+      y += 24;
+      g.fillStyle = 'rgba(243,237,224,.12)'; roundRect(g, 100, y, W - 200, 12, 6); g.fill();
+      const grad = g.createLinearGradient(100, 0, W - 100, 0);
+      grad.addColorStop(0, '#A7844C'); grad.addColorStop(1, '#E2C690');
+      g.fillStyle = grad; roundRect(g, 100, y, Math.max(12, (W - 200) * cat.pct / 100), 12, 6); g.fill();
+      y += 70;
+    }
+
+    const sy = 1120;
+    g.strokeStyle = 'rgba(243,237,224,.14)'; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(100, sy - 92); g.lineTo(W - 100, sy - 92); g.stroke();
+    [[`${rep.closedDays}/${rep.elapsed}`, 'gün defter kapandı'], [`${rep.quiet}`, 'harcamasız gün'], [`+${rep.coins}`, 'coin']]
+      .forEach(([v, l], i) => {
+        const cx = 100 + i * ((W - 200) / 3);
+        text(v, cx, sy, `600 54px ${sans}`, ivory);
+        text(l, cx, sy + 42, `400 24px ${sans}`, muted);
+      });
+    text('paran nerede? · paraNerde', W / 2, H - 92, `500 24px ${sans}`, 'rgba(243,237,224,.5)', 'center');
+    return c;
+  }
+
+  async function shareSummary(ym) {
+    const rep = monthReport(ym);
+    const show = !!$('#fShowAmounts')?.checked;
+    let canvas;
+    try { canvas = await summaryCanvas(rep, show); } catch { toast('Görsel hazırlanamadı.'); return; }
+    const dataUrl = canvas.toDataURL('image/png');
+    const name = `paranerde-${ym}.png`;
+    const text = `${rep.title} özetim · paraNerde`;
+    try {
+      if (FS && ShareP) {
+        const { uri } = await FS.writeFile({ path: name, data: dataUrl.split(',')[1], directory: 'CACHE' });
+        await ShareP.share({ title: text, text, files: [uri], dialogTitle: 'Özeti paylaş' });
+        return;
+      }
+      const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+      const file = new File([blob], name, { type: 'image/png' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: text });
+        return;
+      }
+    } catch (err) {
+      if (err && (err.name === 'AbortError' || /cancel/i.test(err.message || ''))) return; // kullanıcı vazgeçti
+    }
+    openImageSheet(dataUrl, name);
+  }
+
   /* ================= Görünümler ================= */
 
   const views = { bugun: viewToday, rapor: viewReport, defter: viewHistory, ayarlar: viewSettings };
@@ -641,6 +867,8 @@
       <p class="greet">${greet}${name}.</p>
       ${heroCard(now, sum(todays))}
       ${ritualCard(now)}
+      ${summaryCta(now)}
+      ${alertsCard(now)}
       ${moneyTiles(now)}
       ${upcomingCard()}
       <div class="section-title">
@@ -738,7 +966,55 @@
         ${graceBox}
         <div class="week">${week}</div>
         ${closed ? '' : `<button class="btn ${now.getHours() >= 19 ? 'gold' : 'primary'} block" data-action="close-day" data-day="${tk}">Bugünü kapat</button>`}
+        ${kasaStrip()}
       </section>`;
+  }
+
+  function kasaStrip() {
+    const c = coinInfo();
+    return `
+      <button class="kasa" data-action="kasa" aria-label="Kasanı aç">
+        ${coinStack(3)}
+        <span class="k-t"><b>${c.total} coin · ${c.level.name}</b>
+          <small>${c.next ? `${c.next.name} olmana ${c.next.min - c.total} coin kaldı` : 'En üst seviyedesin'}</small></span>
+        <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+        <span class="k-bar"><span style="width:${c.pct.toFixed(1)}%"></span></span>
+      </button>`;
+  }
+
+  function summaryCta(now) {
+    if (now.getDate() > 7) return '';
+    const ym = shiftYm(ymOf(now), -1);
+    if (state.seenSummary === ym || !state.expenses.some(e => e.date.startsWith(ym))) return '';
+    const month = cap(new Intl.DateTimeFormat('tr-TR', { month: 'long' }).format(fromKey(`${ym}-01`)));
+    return `
+      <button class="card summary-cta" data-action="summary" data-ym="${ym}">
+        ${coinStack(2)}
+        <span><small>Ayın özeti hazır</small><b>${month} nasıl geçti?</b></span>
+        <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+      </button>`;
+  }
+
+  function budgetLine(x) {
+    const over = x.left < 0;
+    return `
+      <div class="al-row">
+        <div class="head">
+          <span><i style="background:${catColor(x.cat)}"></i><b>${esc(catName(x.cat))}</b></span>
+          <span class="${over ? 'loss' : ''}">${over ? `${money(-x.left)} aşıldı` : `${money(x.left)} kaldı`}</span>
+        </div>
+        <div class="bar-line ${over ? 'over' : 'warn'}"><span style="width:${Math.min(100, x.pct).toFixed(1)}%"></span></div>
+        <small>${money(Math.round(x.spent))} / ${money(x.budget)}</small>
+      </div>`;
+  }
+
+  function alertsCard(now) {
+    const list = CATEGORIES.map(c => budgetStatus(c.id, now)).filter(x => x && x.pct >= 85)
+      .sort((a, b) => b.pct - a.pct).slice(0, 3);
+    if (!list.length) return '';
+    return `
+      <div class="section-title"><h2>Bütçe uyarıları</h2><button class="link" data-action="cat-budgets">Düzenle</button></div>
+      <section class="card alerts">${list.map(budgetLine).join('')}</section>`;
   }
 
   function moneyTiles(now) {
@@ -867,6 +1143,7 @@
         <div class="big">${bigMoney(total)}</div>
         <div class="delta">${prev}</div>
       </div>
+      ${mode === 'ay' && total ? `<button class="btn ghost block sum-open" data-action="summary" data-ym="${ymOf(r.start)}">${coinStack(2)}Ayın özetini gör</button>` : ''}
 
       ${total ? `
         <section class="card">
@@ -883,13 +1160,21 @@
 
         ${mode !== 'gun' ? timeline(mode, r) : ''}
 
-        <div class="section-title"><h2>Kategoriler</h2><span class="muted">${items.length} işlem</span></div>
+        <div class="section-title"><h2>Kategoriler</h2>${mode === 'ay'
+          ? '<button class="link" data-action="cat-budgets">Bütçeler</button>'
+          : `<span class="muted">${items.length} işlem</span>`}</div>
         <section class="card cats">
-          ${rows.map(x => `
+          ${rows.map(x => {
+            const st = mode === 'ay' ? budgetStatus(x.cat, r.start) : null;
+            const width = st ? Math.min(100, st.pct) : Math.max(2, x.pct);
+            const level = st ? (st.pct > 100 ? 'over' : st.pct >= 85 ? 'warn' : '') : '';
+            return `
             <div class="cat-row">
-              <div class="head"><span><b>${esc(catName(x.cat))}</b><small>${x.count} işlem</small></span><span class="num">${money(round2(x.total))}</span></div>
-              <div class="bar"><span style="width:${Math.max(2, x.pct).toFixed(1)}%;background:${catColor(x.cat)}"></span></div>
-            </div>`).join('')}
+              <div class="head"><span><b>${esc(catName(x.cat))}</b><small>${x.count} işlem</small></span>
+                <span class="num">${money(round2(x.total))}${st ? `<small class="of"> / ${money(st.budget)}</small>` : ''}</span></div>
+              <div class="bar"><span class="${level}" style="width:${width.toFixed(1)}%;background:${catColor(x.cat)}"></span></div>
+            </div>`;
+          }).join('')}
         </section>
 
         ${mode === 'gun'
@@ -1205,6 +1490,12 @@
           <small>Günlük ne kadar harcayabileceğini buna göre hesaplarız.</small>
         </div>
         <div class="field">
+          <label>Kategori bütçeleri</label>
+          <button class="btn ghost" data-action="cat-budgets">${Object.keys(state.catBudgets).length
+            ? `${Object.keys(state.catBudgets).length} kategoride sınır var · düzenle`
+            : 'Kategorilere aylık sınır koy'}</button>
+        </div>
+        <div class="field">
           <label for="setTheme">Görünüm</label>
           <select class="input" id="setTheme" data-setting="theme">
             <option value="auto" ${s.theme === 'auto' ? 'selected' : ''}>Cihaza göre</option>
@@ -1241,7 +1532,7 @@
 
       <div class="about">
         <div class="brand">para<span>N</span>erde</div>
-        Sürüm 0.4 · Paran nereye gidiyor, sakin sakin bak.
+        Sürüm 0.5 · Paran nereye gidiyor, sakin sakin bak.
       </div>`;
   }
 
@@ -1279,9 +1570,11 @@
   }
 
   function closeSheet() {
+    const ctx = ui.sheet;
     const sheet = $('#sheet'), bd = $('#backdrop');
     sheet.classList.remove('open'); bd.classList.remove('open');
     ui.sheet = null;
+    if (ctx && ctx.renderOnClose) render({ animate: false });
     setTimeout(() => { if (!ui.sheet) { sheet.hidden = true; bd.hidden = true; sheet.innerHTML = ''; } }, 320);
   }
 
@@ -1365,6 +1658,7 @@
     }
     state.settings.lastCat = ctx.cat;
     save(); closeSheet(); render();
+    budgetNudge(ctx.cat, date);
   }
 
   /* ---------- Gelir ---------- */
@@ -1680,14 +1974,135 @@
 
   function confirmClose() {
     const day = ui.sheet.day;
+    const before = coinInfo();
     state.closed[day] = { mood: ui.sheet.mood, note: ($('#fDayNote').value || '').trim(), at: Date.now() };
     save();
-    closeSheet();
+    const after = coinInfo();
     const { n } = streakInfo();
-    if (day !== todayKey()) toast(n > 1 ? `Dün kapandı. Serin kurtuldu: ${n} gün.` : 'Dün kapandı.');
-    else toast(n > 1 ? `Defter kapandı. ${n} gündür buradasın.` : 'Defter kapandı. Yarın görüşürüz.');
     render();
     syncReminders();
+    openRewardSheet(day, after.ledger.filter(e => e.date === day), n, after.level !== before.level ? after.level : null);
+  }
+
+  function openRewardSheet(day, events, n, newLevel) {
+    const total = events.reduce((t, e) => t + e.amount, 0);
+    const isToday = day === todayKey();
+    openSheet(`
+      <div class="reward">
+        ${coinStack(Math.min(3, Math.max(1, events.length)))}
+        <h3>+${total} coin</h3>
+        <p class="sub">${isToday ? 'Defter kapandı.' : 'Dün kapandı, serin kurtuldu.'} ${n > 1 ? `${n} gündür buradasın.` : 'Yarın akşam görüşürüz.'}</p>
+        <div class="earn">${events.map(e => `<div><span>${esc(e.reason)}</span><b>+${e.amount}</b></div>`).join('')}</div>
+        ${newLevel ? `<p class="level-up">Yeni seviye: <b>${newLevel.name}</b></p>` : ''}
+        <button class="btn primary block" data-action="close-sheet">Harika</button>
+      </div>`, { type: 'reward' });
+  }
+
+  function openKasaSheet() {
+    const c = coinInfo();
+    const recent = c.ledger.slice(-8).reverse();
+    openSheet(`
+      <div class="kasa-head">
+        ${coinStack(3)}
+        <div><p class="eyebrow">Kasan</p><h3>${c.total} coin</h3>
+          <p class="sub">${c.level.name}${c.next ? ` · ${c.next.name} olmana ${c.next.min - c.total} coin kaldı` : ' · en üst seviye'}</p></div>
+      </div>
+      <div class="ladder">${LEVELS.map(l => `
+        <div class="rung ${c.total >= l.min ? 'on' : ''} ${l === c.level ? 'now' : ''}"><span class="pin"></span><b>${l.name}</b><small>${l.min} coin</small></div>`).join('')}
+      </div>
+      <p class="eyebrow">Nasıl kazanılır?</p>
+      <div class="earn">
+        <div><span>Günü kapat</span><b>+1</b></div>
+        <div><span>Harcamasız gün (sabit giderler sayılmaz)</span><b>+2</b></div>
+        <div><span>Her 7 günlük seri</span><b>+5</b></div>
+        <div><span>Her 30 günlük seri</span><b>+15</b></div>
+      </div>
+      ${recent.length ? `
+        <p class="eyebrow">Son kazandıkların</p>
+        <div class="earn">${recent.map(e => `<div><span>${esc(e.reason)} · ${fDayMonth.format(fromKey(e.date))}</span><b>+${e.amount}</b></div>`).join('')}</div>` : ''}
+      <div class="sheet-actions single"><button class="btn primary" data-action="close-sheet">Tamam</button></div>
+    `, { type: 'kasa' });
+  }
+
+  function openCatBudgetSheet() {
+    const spent = {};
+    expensesIn(periodRange('ay', new Date())).forEach(e => { spent[e.cat] = (spent[e.cat] || 0) + e.amount; });
+    openSheet(`
+      <h3>Kategori bütçeleri</h3>
+      <p class="sub">Her kategori için aylık sınır koy. Boş bıraktığın kategoride sınır olmaz.</p>
+      <div class="cb-list">${CATEGORIES.map(c => `
+        <label class="cb-row">
+          <i style="background:${catColor(c.id)}"></i>
+          <span><b>${esc(c.name)}</b><small>Bu ay ${money(Math.round(spent[c.id] || 0))}</small></span>
+          <input class="input" data-cb="${c.id}" inputmode="decimal" placeholder="Sınır yok" aria-label="${esc(c.name)} aylık sınırı"
+            value="${catBudget(c.id) ? inputNum(catBudget(c.id)) : ''}">
+        </label>`).join('')}
+      </div>
+      <p class="fine-line" id="cbTotal">${cbTotalText()}</p>
+      <div class="sheet-actions single"><button class="btn primary" data-action="close-sheet">Tamam</button></div>
+    `, { type: 'catbudget', renderOnClose: true });
+  }
+
+  function openSummarySheet(ym) {
+    const rep = monthReport(ym);
+    if (ym === shiftYm(ymOf(new Date()), -1) && state.seenSummary !== ym) { state.seenSummary = ym; save(); }
+    const nextYm = shiftYm(ym, 1);
+    const canNext = nextYm <= ymOf(new Date());
+    const moodsTotal = Object.values(rep.moods).reduce((a, b) => a + b, 0);
+    const cmp = rep.delta === null ? '' :
+      ` · ${lower(rep.cmpLabel)} <b class="${rep.delta > 0 ? 'loss' : 'gain'}">%${Math.round(Math.abs(rep.delta))} ${rep.delta > 0 ? 'daha fazla' : 'daha az'}</b>`;
+    const chevL = '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>';
+    const chevR = '<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>';
+
+    openSheet(`
+      <div class="period sum-nav">
+        <button data-action="summary" data-ym="${shiftYm(ym, -1)}" aria-label="Önceki ay">${chevL}</button>
+        <div><p class="eyebrow">Ayın özeti${rep.isCurrent ? ' · sürüyor' : ''}</p><h2>${rep.title}</h2></div>
+        <button data-action="summary" data-ym="${nextYm}" aria-label="Sonraki ay" ${canNext ? '' : 'disabled'}>${chevR}</button>
+      </div>
+      <div class="sum-total">
+        <div class="big">${bigMoney(Math.round(rep.total))}</div>
+        <p>harcadın${cmp}</p>
+      </div>
+      ${rep.m.income ? `
+        <div class="flow">
+          <span><small>Gelir</small><b class="plus">+${money(Math.round(rep.m.income))}</b></span>
+          <span><small>Birikim</small><b>${money(Math.round(rep.m.saved))}</b></span>
+          <span><small>Elde kalan</small><b class="${rep.m.left < 0 ? 'loss' : ''}">${money(Math.round(rep.m.left))}</b></span>
+        </div>` : ''}
+      ${rep.cats.length ? `
+        <p class="eyebrow">Paran en çok buraya gitti</p>
+        <div class="cats sum-cats">${rep.cats.slice(0, 3).map(x => `
+          <div class="cat-row">
+            <div class="head"><span><b>${esc(catName(x.cat))}</b></span><span class="num">${money(Math.round(x.total))} · %${Math.round(x.pct)}</span></div>
+            <div class="bar"><span style="width:${Math.max(2, x.pct).toFixed(1)}%;background:${catColor(x.cat)}"></span></div>
+          </div>`).join('')}
+        </div>` : ''}
+      <div class="sum-stats">
+        <div><b>${rep.closedDays}/${rep.elapsed}</b><small>gün defter kapandı</small></div>
+        <div><b>${rep.quiet}</b><small>harcamasız gün</small></div>
+        <div><b>+${rep.coins}</b><small>coin</small></div>
+      </div>
+      ${moodsTotal ? `<div class="sum-moods">${MOODS.map(m => `<span>${coinStack(m.coins)}<b>${rep.moods[m.id]}</b>${m.label}</span>`).join('')}</div>` : ''}
+      <p class="verdict">${verdict(rep)}</p>
+      <label class="check"><input type="checkbox" id="fShowAmounts"><span>Paylaşırken tutarları da göster</span></label>
+      <div class="sheet-actions">
+        <button class="btn ghost" data-action="close-sheet">Kapat</button>
+        <button class="btn primary" data-action="share-summary" data-ym="${ym}" ${rep.total ? '' : 'disabled'}>Paylaş</button>
+      </div>
+    `, { type: 'summary', ym, renderOnClose: true });
+  }
+
+  function openImageSheet(dataUrl, name) {
+    openSheet(`
+      <h3>Özet görseli</h3>
+      <p class="sub">Görsele basılı tutup kaydedebilir ya da paylaşabilirsin.</p>
+      <img class="share-img" src="${dataUrl}" alt="Ayın özeti görseli">
+      <div class="sheet-actions">
+        <a class="btn ghost" href="${dataUrl}" download="${esc(name)}">İndir</a>
+        <button class="btn primary" data-action="close-sheet">Tamam</button>
+      </div>
+    `, { type: 'image', renderOnClose: true });
   }
 
   /* ================= Akşam hatırlatması ================= */
@@ -1697,7 +2112,7 @@
     if (!Notifs) return;
     try {
       const pending = await Notifs.getPending();
-      const ours = (pending.notifications || []).filter(n => n.id >= 100 && n.id < 120);
+      const ours = (pending.notifications || []).filter(n => (n.id >= 100 && n.id < 120) || n.id === 200);
       if (ours.length) await Notifs.cancel({ notifications: ours.map(n => ({ id: n.id })) });
 
       const rem = state.settings.reminder;
@@ -1715,7 +2130,9 @@
           : REMINDER_LINES[at.getDate() % REMINDER_LINES.length];
         list.push({ id: 100 + i, title: 'paraNerde', body, schedule: { at, allowWhileIdle: true } });
       }
-      if (list.length) await Notifs.schedule({ notifications: list });
+      const firstOfNext = new Date(now.getFullYear(), now.getMonth() + 1, 1, 10, 0, 0);
+      list.push({ id: 200, title: 'paraNerde', body: 'Ay bitti, özetin hazır. Paranın nereye gittiğine bir bak.', schedule: { at: firstOfNext, allowWhileIdle: true } });
+      await Notifs.schedule({ notifications: list });
     } catch (err) {
       console.warn('Hatırlatma kurulamadı', err);
     }
@@ -1836,6 +2253,8 @@
       rule('Spor salonu', 1400, 'saglik', 15),
       rule('Dizi platformu', 229, 'abonelik', 20),
     ];
+    state.catBudgets = { yeme: 9000, kahve: 2500, market: 9000, eglence: 3000 };
+    state.seenSummary = '';
     state.recurring[0].isRent = true;
     state.settings.rent = { on: true, ruleId: state.recurring[0].id };
     state.closed = closed;
@@ -1872,6 +2291,11 @@
       case 'use-saving': openUseSheet(null, d.key); break;
       case 'holding': openHoldingSheet(d.key); break;
       case 'toggle-rule': toggleRule(el); break;
+      case 'kasa': openKasaSheet(); break;
+      case 'close-sheet': closeSheet(); break;
+      case 'summary': openSummarySheet(d.ym); break;
+      case 'share-summary': shareSummary(d.ym); break;
+      case 'cat-budgets': openCatBudgetSheet(); break;
       case 'refresh-rates': refreshRates({ force: true }); break;
       case 'use-rate': {
         const price = Number(d.price);
@@ -1959,6 +2383,15 @@
       if (!/^\d{2}:\d{2}$/.test(t.value)) return;
       state.settings.reminder.time = t.value; save(); syncReminders();
       toast(state.settings.reminder.on ? `Hatırlatma saati ${t.value} oldu.` : 'Saat kaydedildi.');
+      return;
+    }
+    if (t.dataset.cb) {
+      const v = t.value.trim() ? round2(parseAmount(t.value)) : 0;
+      if (Number.isNaN(v) || v < 0) { toast('Geçerli bir tutar yaz.'); return; }
+      if (v > 0) state.catBudgets[t.dataset.cb] = v; else delete state.catBudgets[t.dataset.cb];
+      save();
+      const totalEl = $('#cbTotal');
+      if (totalEl) totalEl.textContent = cbTotalText();
       return;
     }
     const key = t.dataset.setting;
