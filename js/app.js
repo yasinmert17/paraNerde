@@ -37,9 +37,9 @@
   ];
 
   const MOODS = [
-    { id: 'olculu',  mark: 'i',   label: 'Ölçülü' },
-    { id: 'dengeli', mark: 'ii',  label: 'Dengeli' },
-    { id: 'kacti',   mark: 'iii', label: 'Biraz kaçtı' },
+    { id: 'olculu',  coins: 1, label: 'Ölçülü' },
+    { id: 'dengeli', coins: 2, label: 'Dengeli' },
+    { id: 'kacti',   coins: 3, label: 'Biraz kaçtı' },
   ];
 
   const WEEK_LETTERS = ['P', 'S', 'Ç', 'P', 'C', 'C', 'P'];
@@ -156,6 +156,34 @@
     setTimeout(() => { if (el.isConnected) { delete el.dataset.armed; el.textContent = original; } }, 4000);
     return false;
   }
+  /** Yandan bakılan, üst üste dizilmiş altın paralar (1–3 adet). */
+  let coinSeq = 0;
+  function coinStack(n) {
+    const id = `cg${++coinSeq}`;
+    const rx = 13, ry = 4.6, t = 5, step = 6.5, base = 27;
+    let coins = '';
+    for (let i = 0; i < n; i++) {
+      const cy = base - i * step;
+      const ridges = [-9, -4.5, 0, 4.5, 9].map(dx => {
+        const x = 20 + dx;
+        const front = cy + ry * Math.sqrt(1 - (dx / rx) ** 2);
+        return `<line x1="${x}" y1="${(front + 1).toFixed(2)}" x2="${x}" y2="${(front + t - 0.9).toFixed(2)}"/>`;
+      }).join('');
+      coins += `
+        <g class="coin" style="--i:${i}">
+          <path d="M${20 - rx} ${cy}v${t}a${rx} ${ry} 0 0 0 ${rx * 2} 0v-${t}z" fill="var(--coin-edge)"/>
+          <g class="ridges">${ridges}</g>
+          <ellipse cx="20" cy="${cy}" rx="${rx}" ry="${ry}" fill="url(#${id})"/>
+          <ellipse cx="20" cy="${cy}" rx="${rx - 3.4}" ry="${ry - 1.3}" fill="none" stroke="var(--coin-rim)" stroke-width=".9"/>
+          <ellipse cx="16.5" cy="${cy - 1.2}" rx="3.2" ry="1" fill="var(--coin-shine)" opacity=".75"/>
+        </g>`;
+    }
+    return `<svg class="coin-stack" viewBox="0 0 40 38" aria-hidden="true">
+      <defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="var(--coin-hi)"/><stop offset="1" stop-color="var(--coin-face)"/>
+      </linearGradient></defs>${coins}</svg>`;
+  }
+
   const catColor = id => { const c = CAT[id] || CAT.diger; return isDark() ? c.dark : c.light; };
   const catName = id => (CAT[id] || CAT.diger).name;
 
@@ -299,7 +327,7 @@
       head = `
         <div class="done-line">
           <span class="seal"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
-          <div><b style="color:var(--ink)">Bugünün defteri kapandı.</b><br>${mood ? `Gün “${mood.label.toLocaleLowerCase('tr-TR')}” geçti.` : ''} Yarın akşam görüşürüz.</div>
+          <div><b style="color:var(--ink)">Bugünün defteri kapandı.</b><br>${mood ? `<span class="mood-inline">${coinStack(mood.coins)}Gün ${mood.label.toLocaleLowerCase('tr-TR')} geçti.</span>` : ''} Yarın akşam görüşürüz.</div>
         </div>`;
     } else {
       const evening = now.getHours() >= 19;
@@ -686,7 +714,7 @@
       </div>
       <p class="eyebrow">Bugün nasıl geçti?</p>
       <div class="moods" role="radiogroup">
-        ${MOODS.map(m => `<button class="mood" data-action="pick-mood" data-mood="${m.id}" role="radio" aria-checked="false"><b>${m.mark}</b>${m.label}</button>`).join('')}
+        ${MOODS.map(m => `<button class="mood" data-action="pick-mood" data-mood="${m.id}" role="radio" aria-checked="false">${coinStack(m.coins)}${m.label}</button>`).join('')}
       </div>
       <textarea class="input" id="fDayNote" placeholder="Kendine kısa bir not (isteğe bağlı)" maxlength="200" style="margin-bottom:16px"></textarea>
       <div class="sheet-actions">

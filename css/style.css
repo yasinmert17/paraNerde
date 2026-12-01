@@ -17,6 +17,12 @@
   --up: #8B3B32;
   --down: #2E6A51;
   --shadow: 0 1px 0 rgba(26, 35, 31, .03), 0 18px 40px -28px rgba(26, 35, 31, .35);
+  --coin-hi: #F3DFA6;
+  --coin-face: #D4AE5E;
+  --coin-edge: #A47A33;
+  --coin-ridge: #7F5C22;
+  --coin-rim: #B38B42;
+  --coin-shine: #FFF6DA;
   --radius: 20px;
   --serif: 'Cormorant Garamond', 'Iowan Old Style', Georgia, serif;
   --sans: 'Manrope', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -84,7 +90,7 @@ body {
 button, input, select, textarea { font: inherit; color: inherit; }
 
 /* Serif başlıklarda rakamlar düz hizalı dursun */
-.brand, .greet, .big, .streak b, .period h2, .donut .center b, .recap b, .day-head b, .section-title h2, .mood b { font-variant-numeric: lining-nums; }
+.brand, .greet, .big, .streak b, .period h2, .donut .center b, .recap b, .day-head b, .section-title h2 { font-variant-numeric: lining-nums; }
 button { cursor: pointer; background: none; border: 0; padding: 0; }
 svg { display: block; }
 
@@ -703,9 +709,20 @@ textarea.input { padding: 12px 14px; min-height: 84px; resize: vertical; }
   font-weight: 600;
   color: var(--ink-2);
 }
-.mood b { display: block; font-family: var(--serif); font-size: 26px; line-height: 1; color: var(--gold); margin-bottom: 6px; font-weight: 600; }
+.mood { display: grid; justify-items: center; gap: 4px; }
 .mood.on { border-color: var(--emerald); background: var(--emerald); color: var(--on-emerald); }
-.mood.on b { color: var(--gold-2); }
+
+/* Altın paralar */
+.coin-stack { width: 50px; height: 48px; overflow: visible; }
+.coin-stack .ridges { stroke: var(--coin-ridge); stroke-width: .8; stroke-linecap: round; }
+.mood .coin-stack { filter: drop-shadow(0 2px 2px rgba(60, 40, 10, .18)); }
+.mood.on .coin { animation: coin-drop .42s cubic-bezier(.3, 1.4, .5, 1) both; animation-delay: calc(var(--i) * 70ms); }
+@keyframes coin-drop {
+  0% { transform: translateY(-14px); opacity: 0; }
+  60% { opacity: 1; }
+  100% { transform: none; opacity: 1; }
+}
+.mood-inline .coin-stack { display: inline-block; width: 22px; height: 21px; vertical-align: -5px; margin-right: 5px; }
 
 .recap {
   display: grid;
