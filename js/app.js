@@ -143,8 +143,18 @@
   const byNewest = (a, b) => (b.date.localeCompare(a.date)) || ((b.createdAt || 0) - (a.createdAt || 0));
 
   function isDark() {
-    const t = state.settings.theme;
-    return t === 'dark' || (t === 'auto' && darkMQ.matches);
+    const t = root.getAttribute('data-theme');
+    return t ? t === 'dark' : darkMQ.matches;
+  }
+
+  /** Tehlikeli düğmeler ilk dokunuşta uyarır, ikinci dokunuşta çalışır. */
+  function armed(el, warning) {
+    if (el.dataset.armed) return true;
+    el.dataset.armed = '1';
+    const original = el.textContent;
+    el.textContent = warning;
+    setTimeout(() => { if (el.isConnected) { delete el.dataset.armed; el.textContent = original; } }, 4000);
+    return false;
   }
   const catColor = id => { const c = CAT[id] || CAT.diger; return isDark() ? c.dark : c.light; };
   const catName = id => (CAT[id] || CAT.diger).name;
@@ -713,10 +723,9 @@
     reader.onload = () => {
       try {
         const data = normalize(JSON.parse(reader.result));
-        if (!confirm(`${data.expenses.length} kayıt yüklenecek ve mevcut veriler değişecek. Devam edilsin mi?`)) return;
         state = data;
         save();
-        toast('Yedek geri yüklendi.');
+        toast(`Yedek geri yüklendi: ${data.expenses.length} kayıt.`);
         render();
       } catch {
         toast('Bu dosya okunamadı.');
@@ -822,13 +831,15 @@
       case 'filter': ui.history.cat = el.dataset.cat || null; render(); break;
 
       case 'export': exportData(); break;
-      case 'import': $('#importFile').click(); break;
+      case 'import':
+        if (!state.expenses.length || armed(el, 'Mevcut kayıtların değişecek. Dosya seçmek için tekrar dokun')) $('#importFile').click();
+        break;
       case 'demo':
-        if (state.expenses.length && !confirm('Örnek veriler mevcut kayıtlarının yerine geçecek. Devam edilsin mi?')) break;
+        if (state.expenses.length && !armed(el, 'Kayıtların örneklerle değişecek. Tekrar dokun')) break;
         seedDemo(); ui.tab = 'bugun'; render(); toast('Örnek veriler yüklendi.');
         break;
       case 'wipe':
-        if (confirm('Tüm harcamalar ve ayarlar kalıcı olarak silinecek. Emin misin?')) {
+        if (armed(el, 'Her şey kalıcı olarak silinecek. Emin misin? Tekrar dokun')) {
           state = defaultState(); save(); render(); toast('Her şey silindi. Temiz bir sayfa.');
         }
         break;
@@ -876,16 +887,24 @@
     toastTimer = setTimeout(() => t.classList.remove('show'), 2400);
   }
 
+  // Kullanıcı tema seçtiyse uygula; "Cihaza göre"de yalnızca kendi koyduğumuzu kaldır.
   function applyTheme() {
     const t = state.settings.theme;
-    if (t === 'light' || t === 'dark') root.setAttribute('data-theme', t);
-    else root.removeAttribute('data-theme');
+    if (t === 'light' || t === 'dark') {
+      root.setAttribute('data-theme', t);
+      root.dataset.appTheme = '1';
+    } else if (root.dataset.appTheme) {
+      root.removeAttribute('data-theme');
+      delete root.dataset.appTheme;
+    }
   }
 
   /* ================= Başlat ================= */
 
   const hash = location.hash.replace('#', '');
   if (views[hash]) ui.tab = hash;
+  // Önizleme sürümü boş açılmasın diye örnek verilerle başlar.
+  if (window.PARANERDE_DEMO && !state.expenses.length && !Object.keys(state.closed).length) seedDemo();
   render();
 
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
