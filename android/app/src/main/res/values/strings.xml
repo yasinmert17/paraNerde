@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">paraNerde</string>
+    <string name="title_activity_main">paraNerde</string>
+    <string name="package_name">com.paranerde.app</string>
+    <string name="custom_url_scheme">com.paranerde.app</string>
+</resources>

@@ -19,12 +19,31 @@
 - **Gün kapatma ritüeli:** Her akşam “Bugünü kapat” ile günü gözden geçir, nasıl geçtiğini işaretle, seriyi büyüt. Haftalık şerit ve seri sayacı her gün geri gelmen için.
 - **Günün sözü:** Her gün bir atasözü.
 - **Açık & koyu tema:** Fildişi–zümrüt–pirinç ve gece yeşili.
-- **Uygulama gibi:** Telefonda “Ana ekrana ekle” ile kurulur, internet olmadan da açılır (PWA).
+- **Uygulama gibi:** Android için APK, iPhone için Xcode projesi hazır (Capacitor). Web sürümü de “Ana ekrana ekle” ile kurulur, internet olmadan açılır (PWA).
 - **Gizlilik:** Hesap yok, sunucu yok. Veriler yalnızca senin cihazında durur. Ayarlar'dan yedek alıp geri yükleyebilirsin.
+
+## Telefonda deneme
+
+### Android
+1. GitHub'da **Actions → Android APK** altındaki en son başarılı çalışmaya gir, en alttaki **paraNerde-android** dosyasını indir (zip içinden `app-debug.apk` çıkar).
+2. APK'yı telefona at ve aç. Telefon “bilinmeyen uygulama” uyarısı verirse, dosyayı açtığın uygulamaya (ör. Dosyalar, Chrome) **bu kaynaktan yüklemeye izin ver**.
+3. Play Protect uyarısında **Yine de yükle** de. Uygulama Play Store'dan gelmediği için bu uyarı normaldir.
+
+### iPhone
+Apple, mağaza dışından uygulama kurmaya izin vermediği için iki yol var:
+- **Ana ekrana ekle (en kolayı):** Uygulamanın web adresini iPhone'da **Safari** ile aç → Paylaş → **Ana Ekrana Ekle**. İkonuyla, tam ekran bir uygulama gibi açılır, internet olmadan da çalışır.
+- **Gerçek iOS uygulaması:** Bir Mac ve Xcode gerekir. `npm install` → `npm run ios` ile Xcode açılır; **Signing & Capabilities**'te Apple kimliğini seç, iPhone'u kabloyla bağla ve ▶ ile kur. Ücretsiz Apple kimliğiyle kurulan uygulama 7 gün çalışır; TestFlight ile başkalarına dağıtmak için Apple Developer Program (yıllık ücretli) gerekir.
+
+### Elle derleme
+```bash
+npm install
+npm run android   # android/app/build/outputs/apk/debug/app-debug.apk
+```
+Android SDK (API 35) ve JDK 21 gerekir.
 
 ## Çalıştırma
 
-Derleme adımı yok; düz HTML, CSS ve JavaScript.
+Web sürümünde derleme adımı yok; düz HTML, CSS ve JavaScript.
 
 ```bash
 python3 -m http.server 8000
@@ -42,9 +61,13 @@ Sonra tarayıcıda `http://localhost:8000` adresini aç. Denemek için **Ayarlar
 index.html             Uygulama kabuğu
 css/style.css          Tasarım (renkler en üstte, değişkenler halinde)
 js/app.js              Tüm mantık: veri, raporlar, ekranlar
+css/fonts.css, fonts/  Uygulamaya gömülü yazı tipleri
 sw.js                  Çevrimdışı çalışma
 manifest.webmanifest   Ana ekrana ekleme bilgileri
-icons/                 Uygulama ikonları
+icons/                 Web ikonları
+assets/                Telefon ikonu ve açılış ekranı kaynakları
+android/, ios/         Capacitor ile üretilen telefon projeleri
+scripts/               Derleme ve yazı tipi betikleri
 ```
 
 ## Yol haritası
@@ -56,4 +79,4 @@ icons/                 Uygulama ikonları
 - [ ] Unutulan günü ertesi sabah kapatabilme
 - [ ] Hesap ve cihazlar arası eşitleme
 - [ ] Aylık özet kartı (paylaşılabilir)
-- [ ] Mobil uygulama (iOS / Android)
+- [ ] App Store ve Google Play'e yayın

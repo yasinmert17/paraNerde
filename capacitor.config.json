@@ -1,0 +1,9 @@
+{
+  "appId": "com.paranerde.app",
+  "appName": "paraNerde",
+  "webDir": "www",
+  "backgroundColor": "#F4EFE4",
+  "android": {
+    "adjustMarginsForEdgeToEdge": "auto"
+  }
+}
