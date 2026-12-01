@@ -43,6 +43,24 @@
   const SAV = Object.fromEntries(SAVING_KINDS.map(k => [k.id, k]));
   const UNIT_SHORT = { gram: 'gr', dolar: '$', euro: '€', sterlin: '£' };
 
+  // Canlı kur: Altınkaynak'ın açık JSON servisleri. Altında nokta binlik ("6.040"), dövizde virgül ondalık ("50,780").
+  const RATES_KEY = 'paranerde.rates';
+  const RATE_URLS = ['https://static.altinkaynak.com/public/Gold', 'https://static.altinkaynak.com/public/Currency'];
+  const RATE_CODES = {
+    'altin|gram': ['GA'], 'altin|çeyrek': ['C', 'EC', 'PC'], 'altin|yarım': ['Y', 'EY', 'PY'],
+    'altin|tam': ['T', 'ET', 'PT'], 'altin|cumhuriyet': ['A_T', 'EA', 'PA'],
+    'gumus|gram': ['AG_T'], 'doviz|dolar': ['USD'], 'doviz|euro': ['EUR'], 'doviz|sterlin': ['GBP'],
+  };
+  const MARKET = [
+    ['altin|gram', 'Gram altın'], ['altin|çeyrek', 'Çeyrek'], ['altin|cumhuriyet', 'Cumhuriyet'],
+    ['gumus|gram', 'Gümüş (gr)'], ['doviz|dolar', 'Dolar'], ['doviz|euro', 'Euro'], ['doviz|sterlin', 'Sterlin'],
+  ];
+  // Önizleme sürümünde (tarayıcı kurları çekemez) arayüzü göstermek için 1 Aralık 2026 kurları.
+  const SAMPLE_RATES = {
+    GA: [6040, 6151], C: [9846, 10129], Y: [19595, 20243], T: [39245, 40242], A_T: [40194, 41039],
+    AG_T: [69.99, 81.42], USD: [50.78, 50.96], EUR: [55.171, 55.494], GBP: [65.843, 66.635],
+  };
+
   const SOZLER = [
     'Damlaya damlaya göl olur.',
     'Ayağını yorganına göre uzat.',
@@ -76,6 +94,7 @@
   const Cap = window.Capacitor;
   const isNative = !!(Cap && Cap.isNativePlatform && Cap.isNativePlatform());
   const Notifs = isNative ? Cap.Plugins && Cap.Plugins.LocalNotifications : null;
+  const NativeHttp = isNative ? Cap.Plugins && Cap.Plugins.CapacitorHttp : null;
 
   /* ================= Durum ================= */
 
@@ -85,7 +104,7 @@
     savings: [],
     recurring: [],
     closed: {},
-    settings: { name: '', budget: 0, theme: 'auto', lastCat: 'yeme', reminder: { on: false, time: '21:00' } },
+    settings: { name: '', budget: 0, theme: 'auto', lastCat: 'yeme', reminder: { on: false, time: '21:00' }, rent: { on: null, ruleId: null } },
   });
 
   const isDayKey = k => typeof k === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(k);
@@ -97,6 +116,7 @@
     const list = (x, ok) => (Array.isArray(x) ? x.filter(ok) : []);
     const settings = { ...d.settings, ...(s.settings || {}) };
     settings.reminder = { ...d.settings.reminder, ...((s.settings && s.settings.reminder) || {}) };
+    settings.rent = { ...d.settings.rent, ...((s.settings && s.settings.rent) || {}) };
     return {
       expenses: list(s.expenses, okEntry),
       incomes: list(s.incomes, okEntry),
@@ -437,15 +457,168 @@
     return { income, expense, saved, left: round2(income - expense - saved) };
   }
 
+  /* ---------- Canlı kur ---------- */
+
+  function loadRates() {
+    try {
+      const r = JSON.parse(localStorage.getItem(RATES_KEY));
+      return r && r.items && r.at ? r : null;
+    } catch { return null; }
+  }
+
+  let rates = loadRates();
+  let rateStatus = NativeHttp ? 'idle' : 'web'; // idle | loading | ok | offline | error | web
+  if (!NativeHttp && !rates && window.PARANERDE_DEMO) {
+    rates = { at: Date.now(), sample: true, items: Object.fromEntries(Object.entries(SAMPLE_RATES).map(([k, [alis, satis]]) => [k, { alis, satis }])) };
+  }
+
+  const parseTR = v => { const n = Number(String(v).replace(/\./g, '').replace(',', '.')); return Number.isFinite(n) ? n : NaN; };
+
+  async function getJSON(url) {
+    const res = await NativeHttp.get({ url, headers: { Accept: 'application/json' }, connectTimeout: 8000, readTimeout: 8000 });
+    if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+    return typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
+  }
+
+  /** İnternet varsa kurları çeker. Yoksa ya da hata olursa uygulama hiç etkilenmez. */
+  async function refreshRates({ force = false } = {}) {
+    if (!NativeHttp) return;
+    if (!navigator.onLine) { rateStatus = 'offline'; softRender(); return; }
+    if (!force && rates && !rates.sample && Date.now() - rates.at < 5 * 60e3) { rateStatus = 'ok'; return; }
+    if (rateStatus === 'loading') return;
+    rateStatus = 'loading';
+    softRender();
+    try {
+      const lists = await Promise.all(RATE_URLS.map(getJSON));
+      const items = {};
+      for (const x of lists.flat()) {
+        const alis = parseTR(x.Alis), satis = parseTR(x.Satis);
+        if (x.Kod && alis > 0) items[x.Kod] = { alis, satis: satis > 0 ? satis : alis };
+      }
+      if (!items.GA && !items.USD) throw new Error('Kur listesi boş');
+      rates = { at: Date.now(), items };
+      try { localStorage.setItem(RATES_KEY, JSON.stringify(rates)); } catch { /* önemli değil */ }
+      rateStatus = 'ok';
+    } catch {
+      rateStatus = navigator.onLine ? 'error' : 'offline';
+    }
+    softRender();
+  }
+
+  /** Kur ekranda görünüyorsa, kullanıcıyı rahatsız etmeden tazele. */
+  function softRender() {
+    if (ui.sheet) return;
+    if (ui.tab === 'bugun' || (ui.tab === 'defter' && ui.history.view === 'birikim')) render({ animate: false });
+  }
+
+  function rateFor(kind, unit) {
+    if (!rates) return null;
+    for (const code of RATE_CODES[`${kind}|${unit}`] || []) if (rates.items[code]) return rates.items[code];
+    return null;
+  }
+
+  function whenText2(at) {
+    const d = new Date(at);
+    return keyOf(d) === todayKey() ? fTime.format(d) : `${fDayMonth.format(d)} ${fTime.format(d)}`;
+  }
+
+  function rateStatusText() {
+    if (rates && rates.sample) return 'Örnek kurlar · canlı kur telefon uygulamasında';
+    if (!NativeHttp) return rates ? `Son bilinen kur · ${whenText2(rates.at)}` : 'Canlı kur telefon uygulamasında çalışır.';
+    if (rateStatus === 'loading') return 'Kurlar güncelleniyor…';
+    if (rateStatus === 'offline') return rates ? `İnternet yok · son bilinen kur ${whenText2(rates.at)}` : 'İnternet yok · kur alınamadı';
+    if (rateStatus === 'error') return rates ? `Güncellenemedi · son bilinen kur ${whenText2(rates.at)}` : 'Kurlar şu an alınamadı.';
+    return rates ? `Altınkaynak · ${whenText2(rates.at)}` : '';
+  }
+
+  /** Varlığın bugünkü değeri (Altınkaynak alış fiyatıyla). Kuru olmayanlar maliyetle sayılır. */
+  function holdingValue(h) {
+    if (h.kind === 'nakit') return { value: h.cost, live: false };
+    const r = rateFor(h.kind, h.unit);
+    return r ? { value: round2(h.qty * r.alis), live: true, rate: r } : { value: h.cost, live: false };
+  }
+
+  function portfolio() {
+    const hs = holdings().filter(h => h.qty > 0.0005);
+    let value = 0, liveCost = 0, liveValue = 0;
+    for (const h of hs) {
+      const v = holdingValue(h);
+      value += v.value;
+      if (v.live) { liveCost += h.cost; liveValue += v.value; }
+    }
+    return { hs, cost: savingsTotal(), value: round2(value), live: liveCost > 0, pl: round2(liveValue - liveCost), plPct: liveCost ? ((liveValue - liveCost) / liveCost) * 100 : 0 };
+  }
+
+  const plText = pl => `${pl >= 0 ? '+' : '−'}${money(Math.abs(Math.round(pl)))}`;
+
+  /* ---------- Kira ---------- */
+
+  const rentRule = () => state.recurring.find(r => r.id === state.settings.rent.ruleId) || null;
+
+  /** Duraklatılmış bir sabit gider yeniden açılınca, aradaki aylar sonradan eklenmesin. */
+  function resumeRule(r) {
+    const today = dayOnly(new Date());
+    const nowYm = ymOf(today);
+    r.active = true;
+    r.last = dueDate(r, nowYm) <= today ? nowYm : shiftYm(nowYm, -1);
+  }
+
+  function setRenting(on) {
+    const rent = state.settings.rent;
+    rent.on = on;
+    let r = rentRule();
+    if (on && !r) {
+      // Sabit giderlerde zaten "Kira" varsa onu sahiplen, ikinci kez ekleme.
+      r = state.recurring.find(x => lower(x.name) === 'kira');
+      if (r) { r.isRent = true; rent.ruleId = r.id; }
+    }
+    if (r) {
+      if (on && !r.active) resumeRule(r);
+      if (!on) r.active = false;
+    }
+    save();
+    render({ animate: false });
+    if (!on) toast(r ? 'Kira aylık bütçeden çıkarıldı. Geçmiş kayıtlar defterde kalır.' : 'Kaydedildi.');
+    else if (!r) setTimeout(() => $('#setRentAmount')?.focus(), 50);
+  }
+
+  function saveRent() {
+    const amount = round2(parseAmount($('#setRentAmount').value));
+    const day = Number($('#setRentDay').value);
+    if (!(amount > 0)) { toast('Aylık kira tutarını yaz.'); return; }
+    if (!(Number.isInteger(day) && day >= 1 && day <= 31)) { toast('Ödeme günü 1 ile 31 arasında olmalı.'); return; }
+
+    let r = rentRule();
+    if (r && r.active && r.amount === amount && r.day === day) return; // değişiklik yok
+    const before = state.expenses.length;
+    if (r) {
+      Object.assign(r, { amount, day });
+      if (!r.active) resumeRule(r);
+    } else {
+      const today = dayOnly(new Date());
+      r = {
+        id: uid(), name: 'Kira', amount, cat: 'ev', day, active: true, isRent: true,
+        from: keyOf(new Date(today.getFullYear(), today.getMonth(), 1)), last: null, createdAt: Date.now(),
+      };
+      state.recurring.push(r);
+      state.settings.rent.ruleId = r.id;
+    }
+    applyRecurring({ silent: true });
+    save();
+    toast(state.expenses.length > before
+      ? `Kira her ayın ${dayWithSuffix(day)} bütçenden düşülecek. Bu ayınki de deftere yazıldı.`
+      : `Kira her ayın ${dayWithSuffix(day)} bütçenden düşülecek.`);
+  }
+
   /* ================= Görünümler ================= */
 
   const views = { bugun: viewToday, rapor: viewReport, defter: viewHistory, ayarlar: viewSettings };
 
-  function render() {
+  function render({ animate = true } = {}) {
     applyTheme();
     $('#topDate').textContent = cap(fLong.format(new Date()));
     const view = $('#view');
-    view.className = 'fade';
+    view.className = animate ? 'fade' : '';
     view.innerHTML = views[ui.tab]();
     document.querySelectorAll('.tab[data-tab]').forEach(b => {
       b.classList.toggle('on', b.dataset.tab === ui.tab);
@@ -570,8 +743,9 @@
 
   function moneyTiles(now) {
     const m = monthSummary(now);
-    const total = savingsTotal();
-    const hs = holdings().filter(h => h.qty > 0.0005);
+    const pf = portfolio();
+    const total = pf.cost;
+    const hs = pf.hs;
 
     const kasa = m.income
       ? `<b class="num ${m.left < 0 ? 'neg' : ''}">${money(Math.round(m.left))}</b>
@@ -579,8 +753,9 @@
       : `<b class="faint">—</b><span>Gelirini ekle, ne kaldığını görelim</span>`;
 
     const birikim = total > 0
-      ? `<b class="num">${money(Math.round(total))}</b>
-         <span>${esc(hs.slice(0, 2).map(holdingShort).join(' · '))}</span>`
+      ? `<b class="num">${money(Math.round(pf.value))}</b>
+         <span>${esc(hs.slice(0, 2).map(holdingShort).join(' · '))}</span>
+         ${pf.live ? `<em class="pl ${pf.pl >= 0 ? 'gain' : 'loss'}">${plText(pf.pl)} · bugünkü kurla</em>` : ''}`
       : `<b class="faint">—</b><span>İlk birikimini ekle</span>`;
 
     return `
@@ -926,15 +1101,21 @@
   }
 
   function savingsView() {
-    const total = savingsTotal();
-    const hs = holdings().filter(h => h.qty > 0.0005);
+    const pf = portfolio();
+    const hs = pf.hs;
     const moves = state.savings.slice().sort(byNewest);
+    const status = rateStatusText();
 
     return `
       <section class="card summary">
-        <p class="eyebrow">Bugüne kadar biriktirdiğin</p>
-        <div class="sum-big num">${bigMoney(Math.round(total))}</div>
-        <p class="fine-line">Alış fiyatlarıyla hesaplanır.</p>
+        <p class="eyebrow">${pf.live ? 'Birikimin bugün' : 'Bugüne kadar biriktirdiğin'}</p>
+        <div class="sum-big num">${bigMoney(Math.round(pf.live ? pf.value : pf.cost))}</div>
+        ${pf.live
+          ? `<div class="flow two">
+              <span><small>Alış maliyeti</small><b>${money(Math.round(pf.cost))}</b></span>
+              <span><small>Kâr / zarar</small><b class="${pf.pl >= 0 ? 'gain' : 'loss'}">${plText(pf.pl)} · %${qtyFmt.format(Math.abs(Math.round(pf.plPct * 10) / 10))}</b></span>
+            </div>`
+          : `<p class="fine-line">Alış fiyatlarıyla hesaplanır.</p>`}
         <div class="btn-row">
           <button class="btn primary" data-action="add" data-type="birikim">Birikim ekle</button>
           <button class="btn ghost" data-action="use-saving" ${hs.length ? '' : 'disabled'}>Kullan</button>
@@ -949,14 +1130,38 @@
             <span class="t"><b>${esc(holdingName(h.kind, h.unit))}</b><span>${h.kind === 'nakit'
               ? 'Nakit / Hesap'
               : `${esc(qtyText(h.qty, h.unit))} · ort. ${unitPrice(h.avg)}/${esc(unitShort(h.unit))}`}</span></span>
-            <span class="a">${money(Math.round(h.cost))}</span>
+            ${holdingAmount(h)}
           </button>`).join('')}
         </div>` : ''}
+
+      ${marketCard(status)}
 
       ${moves.length ? `
         <div class="section-title"><h2>Hareketler</h2></div>
         <div class="list card">${moves.slice(0, 200).map(savingRow).join('')}</div>`
       : `<div class="card empty" style="margin-top:22px"><b>Kumbaran boş.</b>Altın, döviz ya da kenara koyduğun parayı yaz. Kaçtan aldığını, ne kadar aldığını hep burada görürsün.</div>`}`;
+  }
+
+  function holdingAmount(h) {
+    const v = holdingValue(h);
+    if (!v.live) return `<span class="a">${money(Math.round(h.cost))}</span>`;
+    const pl = v.value - h.cost;
+    return `<span class="a two">${money(Math.round(v.value))}<small class="${pl >= 0 ? 'gain' : 'loss'}">${plText(pl)}</small></span>`;
+  }
+
+  function marketCard(status) {
+    const rows = MARKET.map(([key, label]) => {
+      const [kind, unit] = key.split('|');
+      const r = rateFor(kind, unit);
+      return r ? `<div class="mrow"><span>${label}</span><b>${unitPrice(r.alis)}</b><b>${unitPrice(r.satis)}</b></div>` : '';
+    }).join('');
+    return `
+      <div class="section-title"><h2>Piyasa</h2>
+        ${NativeHttp ? `<button class="link" data-action="refresh-rates" ${rateStatus === 'loading' ? 'disabled' : ''}>Yenile</button>` : ''}</div>
+      <section class="card market">
+        ${rows ? `<div class="mrow head"><span></span><span>Alış</span><span>Satış</span></div>${rows}` : ''}
+        <p class="rate-status ${rateStatus}">${esc(status)}</p>
+      </section>`;
   }
 
   function fixedView() {
@@ -993,6 +1198,7 @@
           <label for="setName">Adın</label>
           <input class="input" id="setName" data-setting="name" value="${esc(s.name)}" placeholder="Seni nasıl selamlayalım?" maxlength="30" autocomplete="given-name">
         </div>
+        ${rentField()}
         <div class="field">
           <label for="setBudget">Aylık bütçe</label>
           <input class="input" id="setBudget" data-setting="budget" inputmode="decimal" value="${s.budget ? inputNum(s.budget) : ''}" placeholder="ör. 25.000">
@@ -1035,7 +1241,28 @@
 
       <div class="about">
         <div class="brand">para<span>N</span>erde</div>
-        Sürüm 0.3 · Paran nereye gidiyor, sakin sakin bak.
+        Sürüm 0.4 · Paran nereye gidiyor, sakin sakin bak.
+      </div>`;
+  }
+
+  function rentField() {
+    const on = state.settings.rent.on;
+    const r = rentRule();
+    return `
+      <div class="field">
+        <label>Kirada mı oturuyorsun?</label>
+        <div class="yn" role="radiogroup" aria-label="Kirada mı oturuyorsun?">
+          <button class="pill ${on === true ? 'on' : ''}" data-action="rent" data-val="1" role="radio" aria-checked="${on === true}">Evet</button>
+          <button class="pill ${on === false ? 'on' : ''}" data-action="rent" data-val="0" role="radio" aria-checked="${on === false}">Hayır</button>
+        </div>
+        ${on ? `
+          <div class="row2 even rent-row">
+            <label class="mini"><span>Aylık kira</span><input class="input" id="setRentAmount" inputmode="decimal" placeholder="ör. 17.500" value="${r ? inputNum(r.amount) : ''}"></label>
+            <label class="mini"><span>Ödeme günü</span><input class="input" id="setRentDay" type="number" inputmode="numeric" min="1" max="31" value="${r ? r.day : 1}"></label>
+          </div>
+          <small>${r && r.active
+            ? `Her ayın ${dayWithSuffix(r.day)} deftere yazılır ve aylık bütçenden düşülür.`
+            : 'Kirayı yaz; her ay ödeme gününde deftere yazılsın ve aylık bütçenden düşülsün.'}</small>` : ''}
       </div>`;
   }
 
@@ -1204,7 +1431,8 @@
         <div class="row2 even">
           <label class="mini"><span>Miktar (${esc(us)})</span><input class="input" id="fQty" inputmode="decimal" placeholder="ör. 5" value="${esc(d.qty ?? '')}" autocomplete="off"></label>
           <label class="mini"><span>Birim fiyat (₺/${esc(us)})</span><input class="input" id="fPrice" inputmode="decimal" placeholder="ör. 6.150" value="${esc(d.price ?? '')}" autocomplete="off"></label>
-        </div>`}
+        </div>
+        ${rateFor(kind, unit) ? `<button class="rate-hint" data-action="use-rate" data-price="${rateFor(kind, unit).satis}">Altınkaynak satış fiyatı: <b>${unitPrice(rateFor(kind, unit).satis)}</b> · kullan</button>` : ''}`}
       <div class="row2">
         <input class="input" id="fNote" placeholder="Not (ör. Kuyumcu, ay başı)" maxlength="60" value="${esc(d.note ?? '')}">
         ${dateInput(d.date || todayKey())}
@@ -1385,13 +1613,9 @@
   function toggleRule(el) {
     const r = state.recurring.find(x => x.id === ui.sheet.id);
     if (!r) return;
-    const today = dayOnly(new Date());
-    r.active = !r.active;
-    if (r.active) {
-      // Duraklatılan aylar sonradan eklenmesin.
-      const nowYm = ymOf(today);
-      r.last = dueDate(r, nowYm) <= today ? nowYm : shiftYm(nowYm, -1);
-    }
+    if (r.active) r.active = false;
+    else resumeRule(r);
+    if (r.isRent) state.settings.rent.on = r.active;
     save();
     el.textContent = r.active ? 'Duraklat' : 'Devam ettir';
     toast(r.active ? 'Sabit gider yeniden açıldı.' : 'Duraklatıldı. Devam ettirene kadar eklenmeyecek.');
@@ -1405,7 +1629,10 @@
     if (!ctx || !ctx.id) return;
     if (ctx.type === 'expense') state.expenses = state.expenses.filter(x => x.id !== ctx.id);
     if (ctx.type === 'income') state.incomes = state.incomes.filter(x => x.id !== ctx.id);
-    if (ctx.type === 'rule') state.recurring = state.recurring.filter(x => x.id !== ctx.id);
+    if (ctx.type === 'rule') {
+      state.recurring = state.recurring.filter(x => x.id !== ctx.id);
+      if (state.settings.rent.ruleId === ctx.id) state.settings.rent = { on: false, ruleId: null };
+    }
     if (ctx.type === 'saving' || ctx.type === 'use') {
       const keep = state.savings.filter(x => x.id !== ctx.id);
       const before = state.savings;
@@ -1609,6 +1836,8 @@
       rule('Spor salonu', 1400, 'saglik', 15),
       rule('Dizi platformu', 229, 'abonelik', 20),
     ];
+    state.recurring[0].isRent = true;
+    state.settings.rent = { on: true, ruleId: state.recurring[0].id };
     state.closed = closed;
     if (!state.settings.budget) state.settings.budget = 55000;
     applyRecurring({ silent: true });
@@ -1643,6 +1872,14 @@
       case 'use-saving': openUseSheet(null, d.key); break;
       case 'holding': openHoldingSheet(d.key); break;
       case 'toggle-rule': toggleRule(el); break;
+      case 'refresh-rates': refreshRates({ force: true }); break;
+      case 'use-rate': {
+        const price = Number(d.price);
+        $('#fPrice').value = inputNum(price < 1000 ? round2(price) : Math.round(price));
+        updateSavingTotal();
+        break;
+      }
+      case 'rent': setRenting(d.val === '1'); break;
       case 'go': ui.tab = d.to; render(); break;
       case 'open-defter':
         ui.tab = 'defter'; ui.history.view = d.view; render();
@@ -1714,6 +1951,10 @@
     const t = e.target;
     if (t.id === 'importFile' && t.files[0]) { importData(t.files[0]); t.value = ''; return; }
     if (t.id === 'setReminder') { setReminder(t.checked); return; }
+    if (t.id === 'setRentAmount' || t.id === 'setRentDay') {
+      if ($('#setRentAmount').value.trim()) { saveRent(); render({ animate: false }); }
+      return;
+    }
     if (t.id === 'setReminderTime') {
       if (!/^\d{2}:\d{2}$/.test(t.value)) return;
       state.settings.reminder.time = t.value; save(); syncReminders();
@@ -1750,7 +1991,10 @@
     applyRecurring();
     if (!ui.sheet) render();
     syncReminders();
+    refreshRates();
   });
+  window.addEventListener('online', () => refreshRates({ force: true }));
+  window.addEventListener('offline', () => { if (NativeHttp) { rateStatus = 'offline'; softRender(); } });
   darkMQ.addEventListener?.('change', render);
 
   let toastTimer;
@@ -1783,6 +2027,7 @@
   applyRecurring();
   render();
   syncReminders();
+  refreshRates();
 
   if (!isNative && 'serviceWorker' in navigator && location.protocol.startsWith('http')) {
     window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));

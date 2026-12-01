@@ -956,3 +956,47 @@ textarea.input { padding: 12px 14px; min-height: 84px; resize: vertical; }
   .tiles { grid-template-columns: 1fr; }
   .flow { grid-template-columns: 1fr; }
 }
+
+/* ================= 0.4: canlı kur ve kira ================= */
+
+.gain { color: var(--down) !important; }
+.loss { color: var(--up) !important; }
+.tile em.pl { font-style: normal; font-size: 12px; font-weight: 600; }
+.flow.two { grid-template-columns: 1fr 1fr; margin-bottom: 16px; }
+.entry .a.two { display: grid; justify-items: end; gap: 1px; }
+.entry .a.two small { font-size: 11.5px; font-weight: 600; }
+
+.market { padding: 8px 20px 4px; }
+.mrow {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 18px;
+  align-items: baseline;
+  padding: 11px 0;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+.mrow b { min-width: 76px; text-align: right; font-weight: 600; font-variant-numeric: lining-nums tabular-nums; }
+.mrow.head { border-top: 0; padding: 8px 0 2px; }
+.mrow.head span { font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); min-width: 76px; text-align: right; }
+.rate-status { margin: 0; padding: 10px 0 12px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--ink-3); }
+.mrow.head + .rate-status, .market > .rate-status:first-child { border-top: 0; }
+.rate-status.offline, .rate-status.error { color: var(--up); }
+
+.rate-hint {
+  display: block;
+  width: 100%;
+  margin: -8px 0 16px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  text-align: left;
+  font-size: 13px;
+  color: var(--ink-2);
+  background: color-mix(in srgb, var(--gold) 11%, var(--surface));
+}
+.rate-hint b { color: var(--ink); }
+
+.yn { display: flex; gap: 8px; }
+.yn .pill { min-width: 76px; min-height: 38px; font-size: 13.5px; }
+.rent-row { margin-top: 10px; }
+.form .row2.even { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }

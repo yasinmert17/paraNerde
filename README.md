@@ -2,7 +2,7 @@
 
 **Paran nereye gidiyor?** Harcamalarını birkaç saniyede yaz; günlük, haftalık ve aylık raporlarla paranın nereye aktığını sakin sakin gör.
 
-> Sürüm 0.3. Temel akış çalışıyor, geliştirmeler yolda.
+> Sürüm 0.4. Temel akış çalışıyor, geliştirmeler yolda.
 
 <p>
   <img src="docs/bugun.png" width="260" alt="Bugün ekranı">
@@ -16,6 +16,8 @@
 - **Bugün ekranı:** Bugün ne harcadın, ay ne durumda, ay sonuna kadar günde ne kadar harcayabilirsin.
 - **Gelir:** Maaş ve diğer gelirler; ana ekranda “bu ay elinde kalan” (gelir − harcama − birikim).
 - **Birikim:** Altın (gram, çeyrek, yarım, tam, cumhuriyet), gümüş, döviz, nakit, fon. Kaç tane, kaçtan aldığın ve ortalama alış fiyatı. Bozdurduğunda ya da harcadığında “Birikimden kullan” ile düşülür.
+- **Canlı altın ve döviz kuru (telefon uygulaması):** Fiyatlar [Altınkaynak](https://www.altinkaynak.com/)'ın açık verisinden alınır. Birikimin bugünkü değeri, kâr/zarar ve “Piyasa” tablosu; birikim eklerken güncel satış fiyatı tek dokunuşla yazılır. İnternet yoksa uygulama normal çalışır, kur kısmı son bilinen değeri ve saatini gösterir. (Altınkaynak verisi tarayıcıdan çağrılmaya izin vermediği için web sürümünde canlı kur yoktur.)
+- **Kira:** Ayarlar'da “Kirada mı oturuyorsun?” → Evet dersen kira tutarı ve ödeme günü girilir; her ay deftere yazılır ve aylık bütçeden düşülür.
 - **Sabit giderler:** Kira, fatura, abonelik… Bir kere girilir, her ay ödeme gününde deftere kendiliğinden yazılır; yaklaşanlar ana ekranda görünür, bütçe hesabına katılır.
 - **Raporlar:** Günlük / haftalık / aylık. Kategori dağılımı, günlere göre grafik, önceki dönemle kıyas (süren dönemde geçen dönemin *aynı günleriyle*), kısa özetler.
 - **Defter:** Tüm kayıtlar gün gün; arama ve kategori filtresi.
@@ -78,7 +80,6 @@ scripts/               Derleme ve yazı tipi betikleri
 
 - [ ] Kategori bazlı bütçeler
 - [ ] Seriye bağlı coin ödülleri
-- [ ] Birikimlerin güncel değeri (canlı altın/döviz kuru)
 - [ ] Hesap ve cihazlar arası eşitleme
 - [ ] Aylık özet kartı (paylaşılabilir)
-- [ ] App Store ve Google Play'e yayın
+- [ ] App Store ve Google Play'e yayın (öncesinde Altınkaynak verisinin kullanım koşulları/izni netleştirilmeli)
